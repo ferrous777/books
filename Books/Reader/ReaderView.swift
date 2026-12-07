@@ -9,6 +9,7 @@ struct ReaderView: View {
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @State private var model: ReaderModel
     @State private var turnsForward = true
+    @State private var isFocusing = false
 
     private let book: Book
 
@@ -29,6 +30,11 @@ struct ReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .task { await model.load() }
+        .fullScreenCover(isPresented: $isFocusing) {
+            FocusView(title: book.title, text: model.text, startOffset: model.offset) { offset in
+                model.show(offset: offset)
+            }
+        }
     }
 
     @ViewBuilder
@@ -106,6 +112,9 @@ struct ReaderView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
+            Button("Focus mode", systemImage: "scope") { isFocusing = true }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(model.state != .ready)
             Button("Smaller text", systemImage: "textformat.size.smaller") {
                 fontSize = max(PageStyle.fontSizes.lowerBound, fontSize - 1)
             }
