@@ -1,3 +1,5 @@
+import SpeechKit
+import SpeechKitUI
 import SwiftUI
 import SwiftUIKit
 
@@ -6,10 +8,12 @@ import SwiftUIKit
 struct ReaderView: View {
     @Environment(\.theme) private var theme
     @Environment(LibraryStore.self) private var library
+    @Environment(ReadAloudModel.self) private var readAloud
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @State private var model: ReaderModel
     @State private var turnsForward = true
     @State private var isFocusing = false
+    @State private var isChoosingVoice = false
 
     private let book: Book
 
@@ -30,6 +34,8 @@ struct ReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .task { await model.load() }
+        .onDisappear { if isReadingAloud { readAloud.stop() } }
+        .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .fullScreenCover(isPresented: $isFocusing) {
             FocusView(title: book.title, text: model.text, startOffset: model.offset) { offset in
                 model.show(offset: offset)
@@ -67,7 +73,9 @@ struct ReaderView: View {
                 PageTextView(
                     text: model.text(onPage: page),
                     style: PageStyle(fontSize: fontSize),
-                    color: theme.colors.text.primary)
+                    color: theme.colors.text.primary,
+                    highlight: model.range(readAloud.wordRange(in: book.id), onPage: page),
+                    highlightColor: theme.colors.feedback.danger.onSurface)
                     .frame(width: layout.pageSize.width, height: layout.pageSize.height)
             }
         }
@@ -112,27 +120,92 @@ struct ReaderView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("Focus mode", systemImage: "scope") { isFocusing = true }
+            Button(isReadingAloud ? "Stop reading aloud" : "Read aloud",
+                   systemImage: isReadingAloud ? "speaker.slash" : "speaker.wave.2") {
+                toggleReadAloud()
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(model.state != .ready)
+            Button("Focus mode", systemImage: "scope") {
+                if isReadingAloud { readAloud.stop() }
+                isFocusing = true
+            }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(model.state != .ready)
-            Button("Smaller text", systemImage: "textformat.size.smaller") {
-                fontSize = max(PageStyle.fontSizes.lowerBound, fontSize - 1)
+            // In a menu, so the book's title keeps its room on an iPhone.
+            Menu("Text size", systemImage: "textformat.size") {
+                Button("Larger text", systemImage: "textformat.size.larger") {
+                    fontSize = min(PageStyle.fontSizes.upperBound, fontSize + 1)
+                }
+                .keyboardShortcut("+", modifiers: .command)
+                Button("Smaller text", systemImage: "textformat.size.smaller") {
+                    fontSize = max(PageStyle.fontSizes.lowerBound, fontSize - 1)
+                }
+                .keyboardShortcut("-", modifiers: .command)
             }
-            .keyboardShortcut("-", modifiers: .command)
-            Button("Larger text", systemImage: "textformat.size.larger") {
-                fontSize = min(PageStyle.fontSizes.upperBound, fontSize + 1)
-            }
-            .keyboardShortcut("+", modifiers: .command)
         }
         ToolbarItemGroup(placement: .bottomBar) {
             Button("Previous page", systemImage: "chevron.left") { turn(by: -1) }
                 .keyboardShortcut(.leftArrow, modifiers: [])
                 .disabled(model.spread == 0)
             Spacer()
+            if isReadingAloud {
+                Button(readAloud.isPlaying ? "Pause reading" : "Resume reading",
+                       systemImage: readAloud.isPlaying ? "pause.fill" : "play.fill") {
+                    readAloud.toggle()
+                }
+                .keyboardShortcut(.space, modifiers: [])
+                .accessibilityIdentifier("readAloud.playPause")
+                Button("Voice and speed", systemImage: "person.wave.2") { isChoosingVoice = true }
+                Spacer()
+            }
             Button("Next page", systemImage: "chevron.right") { turn(by: 1) }
                 .keyboardShortcut(.rightArrow, modifiers: [])
                 .disabled(model.spread >= model.spreadCount - 1)
         }
+    }
+
+    /// True while this window's book is the one being read aloud.
+    private var isReadingAloud: Bool {
+        readAloud.isReading(book.id)
+    }
+
+    private func toggleReadAloud() {
+        if isReadingAloud {
+            readAloud.stop()
+            return
+        }
+        readAloud.onMove = { [model] offset in
+            withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset) }
+        }
+        readAloud.onStop = { [model] offset in model.show(offset: offset) }
+        readAloud.start(bookID: book.id, text: model.text, at: model.offset, title: book.title, author: book.author)
+    }
+
+    /// Voice and speed for reading aloud. Changes apply from the next paragraph.
+    private var voiceSheet: some View {
+        NavigationStack {
+            Form {
+                VoicePicker(
+                    "Voice", language: "en", preferences: readAloud.speaker.preferences,
+                    catalog: readAloud.speaker.catalog)
+                Section("Speed") {
+                    SpeechRateSlider(preferences: readAloud.speaker.preferences)
+                }
+                Section {
+                    Text("Changes take effect from the next paragraph. Download more voices in Settings, under Accessibility, Spoken Content.")
+                        .textStyle(.caption, color: .secondary)
+                }
+            }
+            .navigationTitle("Voice and speed")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { isChoosingVoice = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     private func apply(_ layout: SpreadLayout) {

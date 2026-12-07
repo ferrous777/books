@@ -2,19 +2,20 @@
 
 An iPhone and iPad e-reader for public-domain books. It finds books through Open Library, downloads their text from Project Gutenberg or the Internet Archive, and keeps your library and your place in each book in step across your devices.
 
-Planned next: read aloud with word highlighting, study mode for language learners, speed-reading training, and Japanese.
+Planned next: study mode for language learners, speed-reading training, and Japanese.
 
 ## What works today
 
 - **Library:** search Open Library for public-domain books and add them. Text comes from Project Gutenberg when the book is there, because it is proofread, and from the Internet Archive's scans otherwise. Text is stored on the device.
 - **Reader:** pages sized to the screen, in a serif face, with adjustable type size. Swipe, tap the edge of the page, or use the arrow keys to turn. Your place is saved as you read.
 - **Focus mode:** one word, or a phrase of up to four, at a time in the middle of the screen, from 100 to 900 words a minute. Speed and phrase length change while it plays; it pauses a little at commas and sentence ends, and hands its place back to the reader when closed.
+- **Read aloud:** reads from your place with a system voice, marks each word as it is spoken, and turns the page itself. It carries on with the screen locked, with play, pause and skip on the lock screen and headphones, and pauses for phone calls. Voice and speed are adjustable.
 - **iPhone and iPad:** on iPhone the library and reader are separate screens. On iPad the library is a sidebar beside the reader, the reader shows two pages side by side when it is wide enough in landscape, and each window opens its own book.
 - **Sync:** the library and reading positions sync through iCloud's key-value store. A place is saved as a position in the text, not a page number, so it lands on the same words on a different screen. Book text is not synced; each device downloads its own copy on first open.
 
 ## Build
 
-Open `Books.xcodeproj` in Xcode 27 and run the `Books` scheme. It needs iOS 26 or later and depends on [SwiftUIKit](https://github.com/ferrous777/SwiftUIKit) for its theme.
+Open `Books.xcodeproj` in Xcode 27 and run the `Books` scheme. It needs iOS 26 or later and depends on [SwiftUIKit](https://github.com/ferrous777/SwiftUIKit) for its theme and [SpeechKit](https://github.com/ferrous777/SpeechKit) for speech. SpeechKit stores large files with Git LFS, so install `git-lfs` first; it also bundles a 330 MB neural voice model, which the app does not use yet.
 
 ```sh
 xcodebuild -project Books.xcodeproj -scheme Books \
@@ -31,6 +32,7 @@ Tests use fixed books and local storage; they never touch the network or iCloud.
 | `Books/Library` | catalog search, text download and clean-up, the library store, library and search screens |
 | `Books/Reader` | pagination, page drawing, the reader |
 | `Books/Focus` | focus mode |
+| `Books/ReadAloud` | reading aloud through SpeechKit |
 | `Books/Sync` | the key-value sync store |
 | `BooksTests`, `BooksUITests` | unit and UI tests |
 

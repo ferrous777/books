@@ -54,5 +54,16 @@ final class BooksUITests: XCTestCase {
         app.buttons["focus.playPause"].tap()
         app.buttons["Done"].tap()
         XCTAssertTrue(pageNumber.waitForExistence(timeout: 5))
+
+        // Read aloud starts, can be paused, and stops.
+        app.buttons["Read aloud"].tap()
+        let playPause = app.buttons["readAloud.playPause"]
+        XCTAssertTrue(playPause.waitForExistence(timeout: 5))
+        XCTAssertEqual(playPause.label, "Pause reading")
+        playPause.tap()
+        XCTAssertEqual(playPause.label, "Resume reading")
+        app.buttons["Stop reading aloud"].tap()
+        XCTAssertTrue(app.buttons["Read aloud"].waitForExistence(timeout: 5))
+        XCTAssertFalse(playPause.exists)
     }
 }
