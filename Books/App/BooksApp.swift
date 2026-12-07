@@ -31,6 +31,10 @@ struct Services {
             return Services(catalog: catalog, library: LibraryStore(catalog: catalog, sync: CloudKeyValueSync()))
         }
 
+        // Reading settings live in the standard defaults; start each test run from the defaults.
+        for key in ["reader.fontSize", "focus.wordsPerMinute", "focus.phraseLength"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         let suite = "books.testing"
         UserDefaults.standard.removePersistentDomain(forName: suite)
         let directory = URL.temporaryDirectory.appending(path: "books.testing")
