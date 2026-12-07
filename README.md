@@ -1,0 +1,35 @@
+# books
+
+An iPhone and iPad e-reader for public-domain books. It finds books through Open Library, downloads their text from Project Gutenberg or the Internet Archive, and keeps your library and your place in each book in step across your devices.
+
+Planned next: focus mode (one word at a time), read aloud with word highlighting, study mode for language learners, speed-reading training, and Japanese.
+
+## What works today
+
+- **Library:** search Open Library for public-domain books and add them. Text comes from Project Gutenberg when the book is there, because it is proofread, and from the Internet Archive's scans otherwise. Text is stored on the device.
+- **Reader:** pages sized to the screen, in a serif face, with adjustable type size. Swipe, tap the edge of the page, or use the arrow keys to turn. Your place is saved as you read.
+- **iPhone and iPad:** on iPhone the library and reader are separate screens. On iPad the library is a sidebar beside the reader, the reader shows two pages side by side when it is wide enough in landscape, and each window opens its own book.
+- **Sync:** the library and reading positions sync through iCloud's key-value store. A place is saved as a position in the text, not a page number, so it lands on the same words on a different screen. Book text is not synced; each device downloads its own copy on first open.
+
+## Build
+
+Open `Books.xcodeproj` in Xcode 27 and run the `Books` scheme. It needs iOS 26 or later and depends on [SwiftUIKit](https://github.com/ferrous777/SwiftUIKit) for its theme.
+
+```sh
+xcodebuild -project Books.xcodeproj -scheme Books \
+  -destination 'platform=iOS Simulator,name=iPhone 17' test
+```
+
+Tests use fixed books and local storage; they never touch the network or iCloud. Sync on real devices needs a build signed with the iCloud key-value capability, which `Books.entitlements` requests.
+
+## Layout
+
+| Folder | Contents |
+| --- | --- |
+| `Books/App` | app entry point and the split-view root |
+| `Books/Library` | catalog search, text download and clean-up, the library store, library and search screens |
+| `Books/Reader` | pagination, page drawing, the reader |
+| `Books/Sync` | the key-value sync store |
+| `BooksTests`, `BooksUITests` | unit and UI tests |
+
+`client/`, `server/`, `processor/` and `docker-compose.yml` are 2020 scaffolding for an earlier web version built on an Open Library data dump. The app does not use them.

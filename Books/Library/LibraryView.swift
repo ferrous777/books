@@ -1,0 +1,88 @@
+import SwiftUI
+import SwiftUIKit
+
+/// The list of books in the library. On iPad it is the sidebar beside the reader.
+struct LibraryView: View {
+    @Environment(\.theme) private var theme
+    @Environment(LibraryStore.self) private var library
+    @Binding var selection: Book.ID?
+    @State private var isSearching = false
+
+    var body: some View {
+        List(selection: $selection) {
+            ForEach(library.books) { book in
+                BookRow(book: book)
+                    .tag(book.id)
+            }
+            .onDelete { offsets in
+                let books = library.books
+                for offset in offsets {
+                    if selection == books[offset].id { selection = nil }
+                    library.remove(books[offset])
+                }
+            }
+        }
+        .overlay {
+            if library.books.isEmpty {
+                ContentUnavailableView {
+                    Label("No books yet", systemImage: "books.vertical")
+                } description: {
+                    Text("Find a public-domain book to start reading.")
+                } actions: {
+                    Button("Find a book") { isSearching = true }
+                        .buttonStyle(.kind(.primary, expandsHorizontally: false))
+                }
+            }
+        }
+        .navigationTitle("Library")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Find a book", systemImage: "plus") { isSearching = true }
+                    .keyboardShortcut("f", modifiers: .command)
+            }
+        }
+        .sheet(isPresented: $isSearching) {
+            SearchView()
+        }
+    }
+}
+
+private struct BookRow: View {
+    @Environment(\.theme) private var theme
+    let book: Book
+
+    var body: some View {
+        HStack(spacing: theme.spacing.stack.regular) {
+            CoverView(url: book.coverURL)
+            VStack(alignment: .leading, spacing: theme.spacing.stack.tight) {
+                Text(book.title).textStyle(.bodyEmphasis)
+                Text(book.author).textStyle(.caption, color: .secondary)
+                ProgressView(value: book.progress)
+                    .tint(theme.colors.fill.primary)
+                    .accessibilityLabel("Progress")
+                    .accessibilityValue(Text(book.progress, format: .percent.precision(.fractionLength(0))))
+            }
+        }
+        .padding(.vertical, theme.spacing.stack.tight)
+    }
+}
+
+struct CoverView: View {
+    @Environment(\.theme) private var theme
+    let url: URL?
+
+    var body: some View {
+        AsyncImage(url: url) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            ZStack {
+                theme.colors.fill.tertiary
+                Image(systemName: "book.closed")
+                    .foregroundStyle(theme.colors.icon.secondary)
+            }
+        }
+        .frame(width: 44, height: 62)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .accessibilityHidden(true)
+    }
+}
