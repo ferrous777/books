@@ -175,11 +175,12 @@ struct ReaderView: View {
             readAloud.stop()
             return
         }
-        readAloud.onMove = { [model] offset in
-            withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset) }
-        }
-        readAloud.onStop = { [model] offset in model.show(offset: offset) }
-        readAloud.start(bookID: book.id, text: model.text, at: model.offset, title: book.title, author: book.author)
+        readAloud.start(
+            bookID: book.id, text: model.text, at: model.offset, title: book.title, author: book.author,
+            onMove: { [model] offset in
+                withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset) }
+            },
+            onStop: { [model] offset in model.show(offset: offset) })
     }
 
     /// Voice and speed for reading aloud. Changes apply from the next paragraph.

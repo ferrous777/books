@@ -41,6 +41,14 @@ enum BookText {
         return paragraphs.joined(separator: "\n\n")
     }
 
+    /// True when a download is a work to read, not an error page or an empty scan. Length
+    /// does not decide it: a poem or a short speech is only a few hundred characters.
+    static func isReadable(_ text: String) -> Bool {
+        let opening = text.prefix(300).lowercased()
+        guard !opening.contains("<!doctype html"), !opening.contains("<html") else { return false }
+        return text.split(maxSplits: 20, whereSeparator: \.isWhitespace).count >= 20
+    }
+
     /// Text ready to read from a raw download.
     static func prepared(_ raw: String, from source: TextSource) -> String {
         switch source {

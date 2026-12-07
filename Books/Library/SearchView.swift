@@ -11,6 +11,8 @@ struct SearchView: View {
     @State private var query = ""
     @State private var results: [CatalogEntry] = []
     @State private var phase: Phase = .idle
+    /// Counts searches, so only the latest one shows its results.
+    @State private var latestSearch = 0
     @State private var failedDownloads: Set<String> = []
     @FocusState private var isQueryFocused: Bool
 
@@ -121,11 +123,16 @@ struct SearchView: View {
     private func search() async {
         let query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return }
+        latestSearch += 1
+        let search = latestSearch
         phase = .searching
         do {
-            results = try await catalog.search(query)
+            let found = try await catalog.search(query)
+            guard search == latestSearch else { return }
+            results = found
             phase = .done
         } catch {
+            guard search == latestSearch else { return }
             results = []
             phase = .failed
         }

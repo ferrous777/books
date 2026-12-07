@@ -72,7 +72,10 @@ final class GuidedReadingModel {
                 guard !Task.isCancelled, self.isRunning else { return }
                 self.index = min(self.index + self.groupSize, self.passage.wordCount)
             }
-            self?.isRunning = false
+            // A cancelled runner has been replaced or paused; the state is no longer its own.
+            if !Task.isCancelled {
+                self?.isRunning = false
+            }
         }
     }
 
@@ -167,7 +170,10 @@ final class PeripheralDrillModel {
         let left: String
         let right: String
         /// Characters of gap between the dot and each word.
-        let span: Int
+        var span: Int
+        /// The screen narrowed while the words were showing, so they may not all have been
+        /// visible; a right answer then doesn't count toward the widest span.
+        var wasNarrowed = false
         /// Four pairs to pick from, one of them the pair shown.
         let choices: [String]
     }
@@ -182,6 +188,17 @@ final class PeripheralDrillModel {
     static let roundCount = 8
     static let spans: ClosedRange<Int> = 2...24
     static let flash: Duration = .milliseconds(350)
+    /// Points of gap between the dot and each word, for each unit of span.
+    static let pointsPerSpan: CGFloat = 6
+    /// The most letters a flashed word has.
+    static let longestWord = 7
+
+    /// The widest span at which two of the longest words and the dot still fit in `width`.
+    static func widestSpan(fitting width: CGFloat, characterWidth: CGFloat) -> Int {
+        let room = width - characterWidth * CGFloat(longestWord * 2 + 1)
+        let span = Int((room / (pointsPerSpan * 2)).rounded(.down))
+        return min(max(span, spans.lowerBound), spans.upperBound)
+    }
 
     private(set) var stage: Stage = .ready
     private(set) var round: Round?
@@ -191,6 +208,8 @@ final class PeripheralDrillModel {
     private(set) var bestSpan = 0
 
     @ObservationIgnored private var span = 4
+    /// The widest span the screen has room for.
+    @ObservationIgnored private var widestSpan = PeripheralDrillModel.spans.upperBound
     @ObservationIgnored private let vocabulary: [String]
     @ObservationIgnored private var generator: any RandomNumberGenerator
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
@@ -202,24 +221,33 @@ final class PeripheralDrillModel {
     ) {
         let words = Set(passage.words.map {
             $0.trimmingCharacters(in: .punctuationCharacters.union(.symbols)).lowercased()
-        }.filter { (4...7).contains($0.count) }).sorted()
+        }.filter { (4...Self.longestWord).contains($0.count) }).sorted()
         vocabulary = words.count >= 8 ? words : ["river", "stone", "window", "garden", "letter", "morning", "silver", "winter"]
         self.generator = generator
         self.sleep = sleep
     }
 
+    /// Keeps the gap to what fits on screen, so a recorded span is one that was fully visible.
+    func limitSpan(to widest: Int) {
+        widestSpan = min(max(widest, Self.spans.lowerBound), Self.spans.upperBound)
+        span = min(span, widestSpan)
+        if var shown = round, shown.span > widestSpan {
+            shown.span = widestSpan
+            shown.wasNarrowed = true
+            round = shown
+        }
+    }
+
     /// Shows the next pair for a moment, then asks which pair it was.
     func flashNext() async {
         guard stage == .ready else { return }
-        var picks = vocabulary.shuffled(using: &generator)
-        let shown = "\(picks[0]) \(picks[1])"
-        picks.removeFirst(2)
-        var choices = [shown]
-        while choices.count < 4 {
-            choices.append("\(picks.removeFirst()) \(picks.removeFirst())")
-        }
-        let pair = shown.split(separator: " ").map(String.init)
-        round = Round(left: pair[0], right: pair[1], span: span, choices: choices.shuffled(using: &generator))
+        let picks = vocabulary.shuffled(using: &generator)
+        let (left, right, otherLeft, otherRight) = (picks[0], picks[1], picks[2], picks[3])
+        // Each word shown is also in a wrong pair, so catching one word is not enough.
+        let choices = [
+            "\(left) \(right)", "\(left) \(otherRight)", "\(otherLeft) \(right)", "\(otherLeft) \(otherRight)"
+        ]
+        round = Round(left: left, right: right, span: span, choices: choices.shuffled(using: &generator))
         roundNumber += 1
         stage = .flashing
         await sleep(Self.flash)
@@ -230,8 +258,8 @@ final class PeripheralDrillModel {
         guard stage == .choosing, let round else { return }
         if choice == "\(round.left) \(round.right)" {
             correct += 1
-            bestSpan = max(bestSpan, round.span)
-            span = min(span + 3, Self.spans.upperBound)
+            if !round.wasNarrowed { bestSpan = max(bestSpan, round.span) }
+            span = min(span + 3, widestSpan)
         } else {
             span = max(span - 2, Self.spans.lowerBound)
         }

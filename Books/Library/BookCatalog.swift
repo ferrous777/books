@@ -70,8 +70,7 @@ struct OpenLibraryCatalog: BookCatalog {
                   let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
             else { continue }
             let text = BookText.prepared(raw, from: source)
-            // A page of text or less is an error page or an empty scan, not a book.
-            if text.count > 2000 {
+            if BookText.isReadable(text) {
                 return (text, source)
             }
         }

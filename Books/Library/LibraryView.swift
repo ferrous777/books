@@ -50,7 +50,7 @@ struct LibraryView: View {
             SearchView()
         }
         .sheet(isPresented: $isTraining) {
-            TrainingView()
+            TrainingView(selectedBookID: selection)
         }
     }
 }

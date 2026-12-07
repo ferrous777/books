@@ -55,6 +55,11 @@ final class LibraryStore {
         return book
     }
 
+    /// The book to act on for a window: the one selected there, or else the most recent.
+    func book(preferring id: String?) -> Book? {
+        book(id: id) ?? books.first
+    }
+
     // MARK: - Changes
 
     /// Downloads a book's text and adds it to the library.
@@ -64,6 +69,14 @@ final class LibraryStore {
         defer { downloading.remove(entry.id) }
 
         let (text, source) = try await catalog.text(from: entry.sources)
+        // Sync may have brought the book in from another device during the download.
+        // That record holds a reading position, so it stays.
+        if let synced = book(id: entry.id) {
+            if synced.source == source {
+                try? save(text, for: entry.id)
+            }
+            return
+        }
         try save(text, for: entry.id)
         let date = now()
         store(Book(
@@ -95,6 +108,11 @@ final class LibraryStore {
             return saved
         }
         let (text, _) = try await catalog.text(from: [book.source])
+        // While downloading, another device may have moved the book to another edition, or
+        // deleted it. Text from the old source must not be saved under the book's ID.
+        guard let current = self.book(id: book.id), current.source == book.source else {
+            throw CancellationError()
+        }
         try save(text, for: book.id)
         if var record = records[book.id], record.length != text.utf16.count {
             record.length = text.utf16.count
@@ -139,11 +157,12 @@ final class LibraryStore {
 
         var changed = false
         for (id, theirs) in remoteByID where (records[id]?.updatedAt ?? .distantPast) < theirs.updatedAt {
-            records[id] = theirs
-            changed = true
-            if theirs.isDeleted {
+            // Saved text belongs to one source: positions in another edition do not match it.
+            if theirs.isDeleted || records[id]?.source != theirs.source {
                 try? FileManager.default.removeItem(at: textURL(for: id))
             }
+            records[id] = theirs
+            changed = true
         }
         for (id, ours) in records where (remoteByID[id]?.updatedAt ?? .distantPast) < ours.updatedAt {
             if let data = try? JSONEncoder().encode(ours) {
