@@ -74,7 +74,13 @@ final class ReaderModel {
                 layoutTask?.cancel()
                 let task = Task { await paginate(layout) }
                 layoutTask = task
-                await task.value
+                // An unstructured task isn't cancelled with this one, so pass it on: closing the
+                // reader mid-layout then stops the worker splitting the whole book.
+                await withTaskCancellationHandler {
+                    await task.value
+                } onCancel: {
+                    task.cancel()
+                }
             }
         } catch {
             state = .failed

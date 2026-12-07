@@ -170,7 +170,10 @@ final class PeripheralDrillModel {
         let left: String
         let right: String
         /// Characters of gap between the dot and each word.
-        let span: Int
+        var span: Int
+        /// The screen narrowed while the words were showing, so they may not all have been
+        /// visible; a right answer then doesn't count toward the widest span.
+        var wasNarrowed = false
         /// Four pairs to pick from, one of them the pair shown.
         let choices: [String]
     }
@@ -228,6 +231,11 @@ final class PeripheralDrillModel {
     func limitSpan(to widest: Int) {
         widestSpan = min(max(widest, Self.spans.lowerBound), Self.spans.upperBound)
         span = min(span, widestSpan)
+        if var shown = round, shown.span > widestSpan {
+            shown.span = widestSpan
+            shown.wasNarrowed = true
+            round = shown
+        }
     }
 
     /// Shows the next pair for a moment, then asks which pair it was.
@@ -250,7 +258,7 @@ final class PeripheralDrillModel {
         guard stage == .choosing, let round else { return }
         if choice == "\(round.left) \(round.right)" {
             correct += 1
-            bestSpan = max(bestSpan, round.span)
+            if !round.wasNarrowed { bestSpan = max(bestSpan, round.span) }
             span = min(span + 3, widestSpan)
         } else {
             span = max(span - 2, Self.spans.lowerBound)
