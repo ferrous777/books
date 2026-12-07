@@ -36,5 +36,23 @@ final class BooksUITests: XCTestCase {
         let turned = NSPredicate(format: "label BEGINSWITH 'Page 2 of '")
         expectation(for: turned, evaluatedWith: pageNumber)
         waitForExpectations(timeout: 5)
+
+        // Focus mode opens on the reader's place, plays, and changes speed.
+        app.buttons["Focus mode"].tap()
+        let phrase = app.descendants(matching: .any)["focus.phrase"]
+        XCTAssertTrue(phrase.waitForExistence(timeout: 5))
+        let firstWord = phrase.label
+        XCTAssertFalse(firstWord.isEmpty)
+        XCTAssertEqual(app.staticTexts["focus.speed"].label, "300 words a minute")
+        app.buttons["Faster"].tap()
+        XCTAssertEqual(app.staticTexts["focus.speed"].label, "325 words a minute")
+
+        app.buttons["focus.playPause"].tap()
+        let moved = NSPredicate(format: "label != %@", firstWord)
+        expectation(for: moved, evaluatedWith: phrase)
+        waitForExpectations(timeout: 5)
+        app.buttons["focus.playPause"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(pageNumber.waitForExistence(timeout: 5))
     }
 }

@@ -26,7 +26,8 @@ final class ReaderModel {
     }
 
     @ObservationIgnored private let library: LibraryStore
-    @ObservationIgnored private var text = ""
+    /// The whole book.
+    @ObservationIgnored private(set) var text = ""
     @ObservationIgnored private var layout: Layout?
     @ObservationIgnored private var layoutTask: Task<Void, Never>?
     @ObservationIgnored private var isLayingOut = false
@@ -84,6 +85,20 @@ final class ReaderModel {
         guard state == .ready else { return }
         layoutTask?.cancel()
         layoutTask = Task { await paginate(new) }
+    }
+
+    /// The reader's place: the text offset of the first word on screen.
+    var offset: Int {
+        pageIndexes(inSpread: spread).first.map { pages[$0].lowerBound } ?? library.book(id: bookID)?.position ?? 0
+    }
+
+    /// Opens the spread that holds a text offset, and saves it as the reader's place.
+    func show(offset: Int) {
+        library.setPosition(offset, for: bookID)
+        guard !pages.isEmpty else { return }
+        isLayingOut = true
+        spread = Paginator.pageIndex(containing: offset, in: pages) / max(pagesPerSpread, 1)
+        isLayingOut = false
     }
 
     func turn(by spreads: Int) {
