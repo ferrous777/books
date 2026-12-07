@@ -48,6 +48,32 @@ enum FocusText {
         return words.firstIndex { $0.range.upperBound > offset } ?? words.count - 1
     }
 
+    /// The word at a text offset, or the next one when the offset falls between words.
+    /// `nil` past the last word. Agrees with `words(in:)` without splitting the whole book.
+    static func wordRange(at offset: Int, in text: String) -> Range<Int>? {
+        let string = text as NSString
+        let length = string.length
+
+        func isSpace(_ index: Int) -> Bool {
+            guard let scalar = Unicode.Scalar(string.character(at: index)) else { return false }
+            return CharacterSet.whitespacesAndNewlines.contains(scalar)
+        }
+
+        var start = min(max(offset, 0), length)
+        while start < length, isSpace(start) {
+            start += 1
+        }
+        guard start < length else { return nil }
+        while start > 0, !isSpace(start - 1) {
+            start -= 1
+        }
+        var end = start
+        while end < length, !isSpace(end) {
+            end += 1
+        }
+        return start..<end
+    }
+
     /// The letter the eye should rest on: a little left of centre, further in for longer
     /// words. Counts letters only, so opening quotes do not shift it.
     static func focusLetterIndex(in word: String) -> Int {
