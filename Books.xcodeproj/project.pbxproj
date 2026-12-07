@@ -8,6 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		B00C5A0000000000000000A3 /* SwiftUIKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000A2 /* SwiftUIKit */; };
+		B00C5A0000000000000000B5 /* SpeechKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000B2 /* SpeechKit */; };
+		B00C5A0000000000000000B6 /* SpeechKitPlayback in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000B3 /* SpeechKitPlayback */; };
+		B00C5A0000000000000000B7 /* SpeechKitUI in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000B4 /* SpeechKitUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -57,6 +60,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				B00C5A0000000000000000A3 /* SwiftUIKit in Frameworks */,
+				B00C5A0000000000000000B5 /* SpeechKit in Frameworks */,
+				B00C5A0000000000000000B6 /* SpeechKitPlayback in Frameworks */,
+				B00C5A0000000000000000B7 /* SpeechKitUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -118,6 +124,9 @@
 			name = Books;
 			packageProductDependencies = (
 				B00C5A0000000000000000A2 /* SwiftUIKit */,
+				B00C5A0000000000000000B2 /* SpeechKit */,
+				B00C5A0000000000000000B3 /* SpeechKitPlayback */,
+				B00C5A0000000000000000B4 /* SpeechKitUI */,
 			);
 			productName = Books;
 			productReference = 8E417D1A29B51A5300B2B3E1 /* Books.app */;
@@ -198,6 +207,7 @@
 			);
 			packageReferences = (
 				B00C5A0000000000000000A1 /* XCRemoteSwiftPackageReference "SwiftUIKit" */,
+				B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */,
 			);
 			mainGroup = 8E417D1129B51A5300B2B3E1;
 			productRefGroup = 8E417D1B29B51A5300B2B3E1 /* Products */;
@@ -400,6 +410,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				CODE_SIGN_ENTITLEMENTS = Books.entitlements;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Books;
 				INFOPLIST_KEY_UIApplicationSupportsMultipleScenes = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.books";
@@ -432,6 +443,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				CODE_SIGN_ENTITLEMENTS = Books.entitlements;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Books;
 				INFOPLIST_KEY_UIApplicationSupportsMultipleScenes = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.books";
@@ -579,6 +591,14 @@
 				minimumVersion = 1.0.0;
 			};
 		};
+		B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ferrous777/SpeechKit.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.1.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -586,6 +606,21 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B00C5A0000000000000000A1 /* XCRemoteSwiftPackageReference "SwiftUIKit" */;
 			productName = SwiftUIKit;
+		};
+		B00C5A0000000000000000B2 /* SpeechKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */;
+			productName = SpeechKit;
+		};
+		B00C5A0000000000000000B3 /* SpeechKitPlayback */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */;
+			productName = SpeechKitPlayback;
+		};
+		B00C5A0000000000000000B4 /* SpeechKitUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */;
+			productName = SpeechKitUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

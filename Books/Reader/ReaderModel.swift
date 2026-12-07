@@ -101,6 +101,25 @@ final class ReaderModel {
         isLayingOut = false
     }
 
+    /// Turns to the spread that holds a text offset, if it is not already showing.
+    /// Used while reading aloud, where the exact place is saved when reading stops.
+    func follow(offset: Int) {
+        guard !pages.isEmpty else { return }
+        let target = Paginator.pageIndex(containing: offset, in: pages) / max(pagesPerSpread, 1)
+        if target != spread {
+            spread = target
+        }
+    }
+
+    /// The part of a book-wide range that falls on a page, relative to the page's text.
+    func range(_ range: Range<Int>?, onPage index: Int) -> Range<Int>? {
+        guard let range, pages.indices.contains(index) else { return nil }
+        let page = pages[index]
+        let clamped = range.clamped(to: page)
+        guard !clamped.isEmpty else { return nil }
+        return (clamped.lowerBound - page.lowerBound)..<(clamped.upperBound - page.lowerBound)
+    }
+
     func turn(by spreads: Int) {
         let target = spread + spreads
         guard target >= 0, target < spreadCount else { return }

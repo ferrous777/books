@@ -1,3 +1,5 @@
+import SpeechKit
+import SpeechKitPlayback
 import SwiftUI
 import SwiftUIKit
 
@@ -10,6 +12,7 @@ struct BooksApp: App {
         WindowGroup {
             RootView()
                 .environment(services.library)
+                .environment(services.readAloud)
                 .environment(\.bookCatalog, services.catalog)
                 .theme(.washi)
         }
@@ -20,6 +23,7 @@ struct BooksApp: App {
 struct Services {
     let catalog: any BookCatalog
     let library: LibraryStore
+    let readAloud: ReadAloudModel
 
     /// Tests run against fixed books and throwaway storage, never the network or iCloud.
     static func make() -> Services {
@@ -28,7 +32,12 @@ struct Services {
             || process.environment["XCTestConfigurationFilePath"] != nil
         guard underTest else {
             let catalog = OpenLibraryCatalog()
-            return Services(catalog: catalog, library: LibraryStore(catalog: catalog, sync: CloudKeyValueSync()))
+            // Long-form audio, so reading carries on with the screen locked.
+            let speaker = Speaker(audioSession: LongFormAudioSession())
+            return Services(
+                catalog: catalog,
+                library: LibraryStore(catalog: catalog, sync: CloudKeyValueSync()),
+                readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)))
         }
 
         // Reading settings live in the standard defaults; start each test run from the defaults.
@@ -40,10 +49,13 @@ struct Services {
         let directory = URL.temporaryDirectory.appending(path: "books.testing")
         try? FileManager.default.removeItem(at: directory)
         let catalog = StubCatalog()
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        let speaker = Speaker(preferences: VoicePreferences(defaults: defaults), audioSession: LongFormAudioSession())
         return Services(
             catalog: catalog,
             library: LibraryStore(
                 catalog: catalog, sync: LocalKeyValueSync(),
-                defaults: UserDefaults(suiteName: suite) ?? .standard, directory: directory))
+                defaults: defaults, directory: directory),
+            readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)))
     }
 }
