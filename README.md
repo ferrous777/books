@@ -2,7 +2,7 @@
 
 An iPhone and iPad e-reader for public-domain books. It finds books through Open Library, downloads their text from Project Gutenberg or the Internet Archive, and keeps your library and your place in each book in step across your devices.
 
-Planned next: study mode for language learners, speed-reading training, and Japanese.
+Planned next: study mode for language learners, and Japanese.
 
 ## What works today
 
@@ -10,6 +10,7 @@ Planned next: study mode for language learners, speed-reading training, and Japa
 - **Reader:** pages sized to the screen, in a serif face, with adjustable type size. Swipe, tap the edge of the page, or use the arrow keys to turn. Your place is saved as you read.
 - **Focus mode:** one word, or a phrase of up to four, at a time in the middle of the screen, from 100 to 900 words a minute. Speed and phrase length change while it plays; it pauses a little at commas and sentence ends, and hands its place back to the reader when closed.
 - **Read aloud:** reads from your place with a system voice, marks each word as it is spoken, and turns the page itself. It carries on with the screen locked, with play, pause and skip on the lock screen and headphones, and pauses for phone calls. Voice and speed are adjustable.
+- **Training:** five speed-reading exercises on a passage from the book you are reading: follow a pacer, read in groups of three words, read with passed words hidden so there is no going back, catch words flashed either side of a dot, and a timed reading with fill-the-gap questions. Progress shows your measured speed, speed adjusted for understanding, and a daily streak.
 - **iPhone and iPad:** on iPhone the library and reader are separate screens. On iPad the library is a sidebar beside the reader, the reader shows two pages side by side when it is wide enough in landscape, and each window opens its own book.
 - **Sync:** the library and reading positions sync through iCloud's key-value store. A place is saved as a position in the text, not a page number, so it lands on the same words on a different screen. Book text is not synced; each device downloads its own copy on first open.
 
@@ -33,6 +34,7 @@ Tests use fixed books and local storage; they never touch the network or iCloud.
 | `Books/Reader` | pagination, page drawing, the reader |
 | `Books/Focus` | focus mode |
 | `Books/ReadAloud` | reading aloud through SpeechKit |
+| `Books/Training` | speed-reading exercises and progress |
 | `Books/Sync` | the key-value sync store |
 | `BooksTests`, `BooksUITests` | unit and UI tests |
 
