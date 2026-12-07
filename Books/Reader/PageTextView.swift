@@ -132,7 +132,11 @@ struct PageLayout {
         // The space between two lines belongs to the nearer one.
         let nearest = lines.min { abs($0.box.midY - point.y) < abs($1.box.midY - point.y) }
         guard let line = nearest, abs(line.box.midY - point.y) <= line.box.height,
-              point.x >= line.box.minX, point.x <= line.box.maxX, !line.range.isEmpty else { return nil }
+              point.x >= 0, point.x <= size.width, !line.range.isEmpty else { return nil }
+        // Past either end of a line, such as right of a paragraph's short last line, the
+        // nearest word is the one at that end.
+        if point.x < line.box.minX { return nearestLetter(to: line.range.lowerBound, in: line.range) }
+        if point.x > line.box.maxX { return nearestLetter(to: line.range.upperBound - 1, in: line.range) }
 
         // Core Text answers with the nearest gap between characters; step back when that
         // gap is to the right of the point.
@@ -143,11 +147,18 @@ struct PageLayout {
             index -= 1
         }
         guard line.range.contains(index) else { return nil }
-        if let scalar = Unicode.Scalar(text.character(at: index)),
-           CharacterSet.whitespacesAndNewlines.contains(scalar) {
-            return nil
+        return nearestLetter(to: index, in: line.range)
+    }
+
+    /// The nearest character to `index` on a line that isn't a space, looking back first, so a
+    /// tap in the gap after a word finds that word. `nil` for a line of spaces.
+    private func nearestLetter(to index: Int, in line: Range<Int>) -> Int? {
+        func isSpace(_ index: Int) -> Bool {
+            guard let scalar = Unicode.Scalar(text.character(at: index)) else { return false }
+            return CharacterSet.whitespacesAndNewlines.contains(scalar)
         }
-        return index
+        if let back = stride(from: index, through: line.lowerBound, by: -1).first(where: { !isSpace($0) }) { return back }
+        return (index..<line.upperBound).first { !isSpace($0) }
     }
 
     /// The boxes that cover a range of the page's text, one for each line it runs over,

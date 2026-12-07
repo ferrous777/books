@@ -226,6 +226,17 @@ struct ReadAloudTests {
         #expect(ReadAloudModel.sentences(in: "   ", range: 0..<3) == [0..<3], "nothing to find comes back whole")
     }
 
+    @Test func titlesAndQuotedSpeechStayInTheirSentence() {
+        func sentences(_ text: String) -> [String] {
+            ReadAloudModel.sentences(in: text, range: 0..<text.utf16.count).map { (text as NSString).substring(with: NSRange(location: $0.lowerBound, length: $0.count)) }
+        }
+        #expect(sentences("Mr. Smith went to Washington. He met Dr. Jones at 3 p.m. today.")
+                == ["Mr. Smith went to Washington.", "He met Dr. Jones at 3 p.m. today."])
+        #expect(sentences(#"He said "Stop!" and left. Then it rained."#) == [#"He said "Stop!" and left."#, "Then it rained."])
+        #expect(sentences("Mrs. Bennet was silent. Elizabeth laughed.") == ["Mrs. Bennet was silent.", "Elizabeth laughed."])
+        #expect(sentences("吾輩は猫である。名前はまだ無い。") == ["吾輩は猫である。", "名前はまだ無い。"])
+    }
+
     @Test func speaksASentenceAtATimeAndReportsIt() async {
         model.start(bookID: "fish", text: Self.fish, at: 0, title: "Test", author: "")
         #expect(model.sentenceRange == 0..<9, "known before the voice starts")
@@ -366,7 +377,24 @@ struct ReaderCursorTests {
         let the = try #require(layout.bands(for: 0..<3).first)
         let quick = try #require(layout.bands(for: 4..<9).first)
         let gap = CGPoint(x: (the.maxX + quick.minX) / 2, y: size.height - the.midY)
-        #expect(layout.characterIndex(at: gap) == nil, "the space between two words")
+        let inGap = try #require(layout.characterIndex(at: gap), "a tap between words finds a word")
+        #expect((0..<3).contains(inGap), "the word before the gap")
+        let lastLine = try #require(layout.bands(for: 0..<text.utf16.count).first { $0.minY == layout.bands(for: 0..<text.utf16.count).map(\.minY).min() })
+        let pastEnd = CGPoint(x: min(lastLine.maxX + 20, size.width - 1), y: size.height - lastLine.midY)
+        if lastLine.maxX + 20 < size.width {
+            let end = try #require(layout.characterIndex(at: pastEnd), "right of a short last line")
+            #expect(text.utf16.count - 6..<text.utf16.count ~= end, "the line's last word")
+        }
+    }
+
+    @Test func aJapaneseTapFindsOneWordNotTheWholeRun() {
+        let text = "吾輩は猫である。名前はまだ無い。"
+        let cat = (text as NSString).range(of: "猫").location
+        let word = FocusText.wordRange(at: cat, in: text)
+        #expect(word == cat..<(cat + 1), "\(String(describing: word))")
+        let name = (text as NSString).range(of: "名前").location
+        #expect(FocusText.wordRange(at: name + 1, in: text) == name..<(name + 2))
+        #expect(FocusText.wordRange(at: 4, in: "The quick fox") == 4..<9, "spaced text is unchanged")
     }
 
     @Test func tappingAWordMovesTheCursorAndTheStartingPlace() async throws {

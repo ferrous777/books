@@ -204,6 +204,9 @@ final class ReadAloudModel {
         case .started(let request):
             guard let sentence = queued[request.id] else { return }
             sentenceRange = sentence
+            // Neural voices report no words, so a word marked by a tap would stay marked for the
+            // whole sentence; the sentence band shows the place instead.
+            if request.voice?.isNeural == true { wordRange = nil }
             move(to: sentence.lowerBound + request.startOffset)
         case .willSpeak(let id, let range):
             guard let start = queued[id]?.lowerBound else { return }
@@ -266,6 +269,34 @@ final class ReadAloudModel {
                 ranges.append(sentence.location..<end)
             }
         }
-        return ranges.isEmpty ? [range] : ranges
+        return ranges.isEmpty ? [range] : joiningFalseBreaks(ranges, in: string)
+    }
+
+    /// Titles and abbreviations the sentence breaker takes for a sentence's end.
+    static let abbreviations: Set<String> = [
+        "mr.", "mrs.", "ms.", "dr.", "st.", "jr.", "sr.", "prof.", "rev.", "gen.", "col.", "capt.",
+        "lt.", "sgt.", "messrs.", "mme.", "mlle.", "no.", "vs.", "etc.", "e.g.", "i.e.", "a.m.", "p.m.",
+    ]
+
+    /// Joins pieces the sentence breaker split where no sentence ends: after a title such as
+    /// "Mr.", and before a piece that starts in lower case, as in `"Stop!" he said.`
+    static func joiningFalseBreaks(_ ranges: [Range<Int>], in string: NSString) -> [Range<Int>] {
+        var joined: [Range<Int>] = []
+        for range in ranges {
+            guard let last = joined.last else {
+                joined.append(range)
+                continue
+            }
+            let previous = string.substring(with: NSRange(location: last.lowerBound, length: last.count))
+            let lastWord = previous.split(whereSeparator: \.isWhitespace).last.map { $0.lowercased() } ?? ""
+            let next = string.substring(with: NSRange(location: range.lowerBound, length: range.count))
+            let startsLower = next.first { $0.isLetter }?.isLowercase == true
+            if abbreviations.contains(lastWord.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“‘(["))) || startsLower {
+                joined[joined.count - 1] = last.lowerBound..<range.upperBound
+            } else {
+                joined.append(range)
+            }
+        }
+        return joined
     }
 }

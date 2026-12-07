@@ -118,8 +118,8 @@ final class ReaderModel {
     }
 
     /// The word under a point on a page, measured from the page's top-left corner, as a
-    /// range in the book. `nil` where there is no word: margins and the space between
-    /// paragraphs.
+    /// range in the book. A tap between words, or past the end of a line, finds the nearest
+    /// word on that line. `nil` where there is no word: margins and the space between paragraphs.
     func word(at point: CGPoint, onPage index: Int) -> Range<Int>? {
         guard let layout, pages.indices.contains(index),
               let character = PageLayout(text: text(onPage: index), style: layout.style, size: layout.size)
@@ -132,7 +132,10 @@ final class ReaderModel {
     @discardableResult
     func moveCursor(to offset: Int) -> Range<Int>? {
         cursor = FocusText.wordRange(at: offset, in: text)
-        show(offset: cursor?.lowerBound ?? offset)
+        // A word broken across pages starts on the page before; stay on the page tapped.
+        let start = cursor?.lowerBound ?? offset
+        let samePage = pages.isEmpty || Paginator.pageIndex(containing: start, in: pages) == Paginator.pageIndex(containing: offset, in: pages)
+        show(offset: samePage ? start : offset)
         return cursor
     }
 
