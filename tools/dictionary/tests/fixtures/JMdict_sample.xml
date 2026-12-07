@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE JMdict [
+<!ELEMENT JMdict (entry*)>
+<!ENTITY v1 "Ichidan verb">
+<!ENTITY vt "transitive verb">
+<!ENTITY vi "intransitive verb">
+<!ENTITY v5k-s "Godan verb - Iku/Yuku special class">
+<!ENTITY n "noun (common) (futsuumeishi)">
+<!ENTITY adj-no "nouns which may take the genitive case particle 'no'">
+<!ENTITY uk "word usually written using kana alone">
+<!ENTITY food "food, cooking">
+<!ENTITY ik "word containing irregular kana usage">
+]>
+<!-- Sample in JMdict's format for tests; not taken from JMdict. -->
+<JMdict>
+<entry>
+<ent_seq>1358280</ent_seq>
+<k_ele>
+<keb>食べる</keb>
+<ke_pri>ichi1</ke_pri>
+<ke_pri>news1</ke_pri>
+</k_ele>
+<k_ele>
+<keb>喰べる</keb>
+</k_ele>
+<r_ele>
+<reb>たべる</reb>
+<re_pri>ichi1</re_pri>
+</r_ele>
+<sense>
+<pos>&v1;</pos>
+<pos>&vt;</pos>
+<gloss>to eat</gloss>
+</sense>
+<sense>
+<gloss>to live on (e.g. a salary)</gloss>
+<gloss>to live off</gloss>
+<gloss>to subsist on</gloss>
+</sense>
+</entry>
+<entry>
+<ent_seq>1578850</ent_seq>
+<k_ele>
+<keb>行く</keb>
+<ke_pri>ichi1</ke_pri>
+</k_ele>
+<k_ele>
+<keb>往く</keb>
+</k_ele>
+<r_ele>
+<reb>いく</reb>
+<re_pri>ichi1</re_pri>
+</r_ele>
+<r_ele>
+<reb>ゆく</reb>
+<re_restr>行く</re_restr>
+</r_ele>
+<sense>
+<pos>&v5k-s;</pos>
+<pos>&vi;</pos>
+<gloss>to go</gloss>
+<gloss>to move (towards)</gloss>
+</sense>
+<sense>
+<misc>&uk;</misc>
+<gloss>to proceed</gloss>
+<gloss xml:lang="ger">gehen</gloss>
+</sense>
+</entry>
+<entry>
+<ent_seq>1000420</ent_seq>
+<r_ele>
+<reb>あんこ</reb>
+</r_ele>
+<sense>
+<pos>&n;</pos>
+<field>&food;</field>
+<gloss>sweet bean paste</gloss>
+<s_inf>often used in wagashi</s_inf>
+</sense>
+</entry>
+</JMdict>

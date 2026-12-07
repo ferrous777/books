@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sample in KANJIDIC2's format for tests; not taken from KANJIDIC2. -->
+<kanjidic2>
+<header>
+<file_version>4</file_version>
+<database_version>2026-340</database_version>
+<date_of_creation>2026-12-06</date_of_creation>
+</header>
+<character>
+<literal>食</literal>
+<codepoint><cp_value cp_type="ucs">98df</cp_value></codepoint>
+<radical><rad_value rad_type="classical">184</rad_value></radical>
+<misc>
+<grade>2</grade>
+<stroke_count>9</stroke_count>
+<freq>328</freq>
+<jlpt>4</jlpt>
+</misc>
+<reading_meaning>
+<rmgroup>
+<reading r_type="pinyin">shi2</reading>
+<reading r_type="ja_on">ショク</reading>
+<reading r_type="ja_on">ジキ</reading>
+<reading r_type="ja_kun">く.う</reading>
+<reading r_type="ja_kun">た.べる</reading>
+<meaning>eat</meaning>
+<meaning>food</meaning>
+<meaning m_lang="fr">manger</meaning>
+</rmgroup>
+<nanori>け</nanori>
+</reading_meaning>
+</character>
+<character>
+<literal>々</literal>
+<misc>
+<stroke_count>3</stroke_count>
+</misc>
+</character>
+</kanjidic2>
