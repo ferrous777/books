@@ -25,6 +25,10 @@ final class ReaderModel {
         }
     }
 
+    /// The word the reader tapped, or that reading aloud or focus mode stopped on: where
+    /// they start next. A UTF-16 range in the book.
+    private(set) var cursor: Range<Int>?
+
     @ObservationIgnored private let library: LibraryStore
     /// The whole book.
     @ObservationIgnored private(set) var text = ""
@@ -100,6 +104,39 @@ final class ReaderModel {
     /// The reader's place: the text offset of the first word on screen.
     var offset: Int {
         pageIndexes(inSpread: spread).first.map { pages[$0].lowerBound } ?? library.book(id: bookID)?.position ?? 0
+    }
+
+    /// Where reading aloud and focus mode begin: at the cursor while its word is on
+    /// screen, otherwise at the top of the page.
+    var startOffset: Int {
+        let onScreen = pageIndexes(inSpread: spread)
+        if let cursor, let first = onScreen.first, let last = onScreen.last,
+           (pages[first].lowerBound..<pages[last].upperBound).contains(cursor.lowerBound) {
+            return cursor.lowerBound
+        }
+        return offset
+    }
+
+    /// The word under a point on a page, measured from the page's top-left corner, as a
+    /// range in the book. A tap between words, or past the end of a line, finds the nearest
+    /// word on that line. `nil` where there is no word: margins and the space between paragraphs.
+    func word(at point: CGPoint, onPage index: Int) -> Range<Int>? {
+        guard let layout, pages.indices.contains(index),
+              let character = PageLayout(text: text(onPage: index), style: layout.style, size: layout.size)
+                  .characterIndex(at: point) else { return nil }
+        return FocusText.wordRange(at: pages[index].lowerBound + character, in: text)
+    }
+
+    /// Puts the cursor on the word at a text offset, or the next word after it, shows its
+    /// page and saves it as the reader's place. Past the last word there is no cursor.
+    @discardableResult
+    func moveCursor(to offset: Int) -> Range<Int>? {
+        cursor = FocusText.wordRange(at: offset, in: text)
+        // A word broken across pages starts on the page before; stay on the page tapped.
+        let start = cursor?.lowerBound ?? offset
+        let samePage = pages.isEmpty || Paginator.pageIndex(containing: start, in: pages) == Paginator.pageIndex(containing: offset, in: pages)
+        show(offset: samePage ? start : offset)
+        return cursor
     }
 
     /// Opens the spread that holds a text offset, and saves it as the reader's place.

@@ -37,8 +37,8 @@ struct ReaderView: View {
         .onDisappear { if isReadingAloud { readAloud.stop() } }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .fullScreenCover(isPresented: $isFocusing) {
-            FocusView(title: book.title, text: model.text, startOffset: model.offset) { offset in
-                model.show(offset: offset)
+            FocusView(title: book.title, text: model.text, startOffset: model.startOffset) { offset in
+                model.moveCursor(to: offset)
             }
         }
     }
@@ -66,7 +66,8 @@ struct ReaderView: View {
     }
 
     /// Shows the current spread and nothing else, so what is on screen always matches the
-    /// reader's place, whatever the page size becomes. Swipe, tap an edge, or use the arrows.
+    /// reader's place, whatever the page size becomes. Tapping a word puts the cursor on
+    /// it. To turn the page, swipe, tap a margin or use the arrows.
     private func pager(_ layout: SpreadLayout) -> some View {
         HStack(spacing: layout.gutter) {
             ForEach(model.pageIndexes(inSpread: model.spread), id: \.self) { page in
@@ -74,7 +75,8 @@ struct ReaderView: View {
                     text: model.text(onPage: page),
                     style: PageStyle(fontSize: fontSize),
                     color: theme.colors.text.primary,
-                    highlight: model.range(readAloud.wordRange(in: book.id), onPage: page),
+                    highlight: model.range(highlight, onPage: page),
+                    spokenWord: model.range(readAloud.wordRange(in: book.id), onPage: page),
                     highlightColor: theme.colors.feedback.danger.onSurface)
                     .frame(width: layout.pageSize.width, height: layout.pageSize.height)
             }
@@ -85,7 +87,11 @@ struct ReaderView: View {
         .transition(.push(from: turnsForward ? .trailing : .leading))
         .contentShape(Rectangle())
         .onTapGesture { location in
-            turn(by: location.x < layout.container.width / 3 ? -1 : 1)
+            if let word = word(at: location, layout) {
+                select(word)
+            } else {
+                turn(by: location.x < layout.container.width / 3 ? -1 : 1)
+            }
         }
         .gesture(
             DragGesture(minimumDistance: 30).onEnded { drag in
@@ -95,6 +101,32 @@ struct ReaderView: View {
         )
         .clipped()
         .accessibilityIdentifier("reader.pages")
+    }
+
+    /// What is marked with a band of colour: the sentence being read aloud, or else the
+    /// word the cursor is on.
+    private var highlight: Range<Int>? {
+        isReadingAloud ? readAloud.sentenceRange(in: book.id) : model.cursor
+    }
+
+    /// The word under a point in the pager.
+    private func word(at location: CGPoint, _ layout: SpreadLayout) -> Range<Int>? {
+        for (column, page) in model.pageIndexes(inSpread: model.spread).enumerated() {
+            let origin = layout.margin + CGFloat(column) * (layout.pageSize.width + layout.gutter)
+            let point = CGPoint(x: location.x - origin, y: location.y)
+            if CGRect(origin: .zero, size: layout.pageSize).contains(point) {
+                return model.word(at: point, onPage: page)
+            }
+        }
+        return nil
+    }
+
+    /// Puts the cursor on a word. Reading aloud carries on from it; focus mode opens at it.
+    private func select(_ word: Range<Int>) {
+        model.moveCursor(to: word.lowerBound)
+        if isReadingAloud {
+            readAloud.jump(to: word)
+        }
     }
 
     private func turn(by spreads: Int) {
@@ -176,14 +208,14 @@ struct ReaderView: View {
             return
         }
         readAloud.start(
-            bookID: book.id, text: model.text, at: model.offset, title: book.title, author: book.author,
+            bookID: book.id, text: model.text, at: model.startOffset, title: book.title, author: book.author,
             onMove: { [model] offset in
                 withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset) }
             },
-            onStop: { [model] offset in model.show(offset: offset) })
+            onStop: { [model] offset in model.moveCursor(to: offset) })
     }
 
-    /// Voice and speed for reading aloud. Changes apply from the next paragraph.
+    /// Voice and speed for reading aloud. Changes apply once the sentences already queued are read.
     private var voiceSheet: some View {
         NavigationStack {
             Form {
@@ -194,7 +226,7 @@ struct ReaderView: View {
                     SpeechRateSlider(preferences: readAloud.speaker.preferences)
                 }
                 Section {
-                    Text("Changes take effect from the next paragraph. Download more voices in Settings, under Accessibility, Spoken Content.")
+                    Text("Changes take effect within a few sentences. Download more voices in Settings, under Accessibility, Spoken Content.")
                         .textStyle(.caption, color: .secondary)
                 }
             }

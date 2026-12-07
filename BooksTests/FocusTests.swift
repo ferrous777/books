@@ -194,3 +194,20 @@ struct ReaderPlaceTests {
         defaults.removePersistentDomain(forName: name)
     }
 }
+
+struct WordRangeTests {
+    @Test func findsTheWordAtOrAfterAnOffset() {
+        let text = "The quick  brown fox."
+        #expect(FocusText.wordRange(at: 0, in: text) == 0..<3)
+        #expect(FocusText.wordRange(at: 2, in: text) == 0..<3)
+        #expect(FocusText.wordRange(at: 3, in: text) == 4..<9, "between words: the next one")
+        #expect(FocusText.wordRange(at: 10, in: text) == 11..<16)
+        #expect(FocusText.wordRange(at: 20, in: text) == 17..<21, "punctuation stays with its word")
+        #expect(FocusText.wordRange(at: 21, in: text) == nil)
+        #expect(FocusText.wordRange(at: -5, in: text) == 0..<3)
+        #expect(FocusText.wordRange(at: 0, in: "  \n ") == nil)
+        for word in FocusText.words(in: text) {
+            #expect(FocusText.wordRange(at: word.range.lowerBound, in: text) == word.range)
+        }
+    }
+}

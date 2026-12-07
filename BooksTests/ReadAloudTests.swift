@@ -217,6 +217,105 @@ struct ReadAloudTests {
         #expect(model.bookID == nil)
     }
 
+    static let fish = "One fish. Two fish!  Red fish?\n\nBlue fish."
+
+    @Test func splitsAParagraphIntoSentences() {
+        let text = Self.fish
+        let ranges = ReadAloudModel.sentences(in: text, range: 0..<30)
+        #expect(ranges == [0..<9, 10..<19, 21..<30], "the space after a sentence is left out")
+        #expect(ReadAloudModel.sentences(in: "   ", range: 0..<3) == [0..<3], "nothing to find comes back whole")
+    }
+
+    @Test func titlesAndQuotedSpeechStayInTheirSentence() {
+        func sentences(_ text: String) -> [String] {
+            ReadAloudModel.sentences(in: text, range: 0..<text.utf16.count).map { (text as NSString).substring(with: NSRange(location: $0.lowerBound, length: $0.count)) }
+        }
+        #expect(sentences("Mr. Smith went to Washington. He met Dr. Jones at 3 p.m. today.")
+                == ["Mr. Smith went to Washington.", "He met Dr. Jones at 3 p.m. today."])
+        #expect(sentences(#"He said "Stop!" and left. Then it rained."#) == [#"He said "Stop!" and left."#, "Then it rained."])
+        #expect(sentences("Mrs. Bennet was silent. Elizabeth laughed.") == ["Mrs. Bennet was silent.", "Elizabeth laughed."])
+        #expect(sentences("吾輩は猫である。名前はまだ無い。") == ["吾輩は猫である。", "名前はまだ無い。"])
+    }
+
+    @Test func speaksASentenceAtATimeAndReportsIt() async {
+        model.start(bookID: "fish", text: Self.fish, at: 0, title: "Test", author: "")
+        #expect(model.sentenceRange == 0..<9, "known before the voice starts")
+        await settle()
+        #expect(engine.spoken.map(\.text) == ["One fish."])
+        #expect(model.speaker.pending.map(\.text) == ["Two fish!", "Red fish?"])
+
+        engine.finish()
+        await settle()
+        #expect(model.sentenceRange == 10..<19)
+        #expect(model.sentenceRange(in: "fish") == 10..<19)
+        #expect(model.sentenceRange(in: "other") == nil)
+        #expect(model.offset == 10)
+
+        engine.finish()
+        await settle()
+        engine.finish()
+        await settle()
+        #expect(engine.spoken.last?.text == "Blue fish.", "the next paragraph follows on")
+        #expect(model.sentenceRange == 32..<42)
+        model.stop()
+        #expect(model.sentenceRange == nil)
+    }
+
+    @Test func startingInsideASentenceMarksAllOfIt() async {
+        model.start(bookID: "fish", text: Self.fish, at: 14, title: "Test", author: "")
+        await settle()
+        #expect(engine.spoken.map(\.text) == ["fish!"])
+        #expect(model.sentenceRange == 10..<19)
+        #expect(model.offset == 14)
+    }
+
+    @Test func jumpingToAWordReadsOnFromIt() async {
+        var moves: [Int] = []
+        model.start(bookID: "fish", text: Self.fish, at: 0, title: "Test", author: "", onMove: { moves.append($0) })
+        await settle()
+
+        model.jump(to: 25..<30)
+        #expect(model.wordRange == 25..<30, "marked at once")
+        #expect(model.offset == 25)
+        #expect(moves.last == 25)
+        await settle()
+        #expect(engine.spoken.last?.text == "fish?")
+        #expect(model.speaker.pending.map(\.text) == ["Blue fish."])
+        #expect(model.sentenceRange == 21..<30)
+        #expect(model.wordRange == 25..<30, "what was dropped does not clear the mark")
+        #expect(model.isPlaying)
+
+        engine.reachWord(0..<5)
+        await settle()
+        #expect(model.wordRange == 25..<30)
+
+        // A tap while paused plays from the word.
+        model.toggle()
+        #expect(!model.isPlaying)
+        model.jump(to: 0..<3)
+        await settle()
+        #expect(model.isPlaying)
+        #expect(engine.spoken.last?.text == "One fish.")
+        #expect(model.sentenceRange == 0..<9)
+    }
+
+    @Test func jumpingDoesNothingWhenNotReading() {
+        model.jump(to: 0..<3)
+        #expect(!model.isActive)
+        #expect(model.wordRange == nil)
+        #expect(engine.spoken.isEmpty)
+    }
+
+    @Test func skippingFromTheLastParagraphEndsTheReading() async {
+        var stoppedAt: Int?
+        model.start(bookID: "fish", text: Self.fish, at: 32, title: "Test", author: "", onStop: { stoppedAt = $0 })
+        await settle()
+        system.onCommand?(.next)
+        await settle()
+        #expect(!model.isActive)
+        #expect(stoppedAt == Self.fish.utf16.count)
+    }
+
     @Test func startingPastTheEndDoesNothing() {
         model.start(bookID: "emma", text: Self.text, at: 9999, title: "Test", author: "")
         #expect(!model.isActive)
@@ -250,6 +349,94 @@ struct ReaderFollowTests {
         // A word split across a page break shows its part on each page.
         let split = (second.lowerBound - 2)..<(second.lowerBound + 3)
         #expect(model.range(split, onPage: 1) == 0..<3)
+        defaults.removePersistentDomain(forName: name)
+    }
+}
+
+@MainActor
+struct ReaderCursorTests {
+    let size = CGSize(width: 340, height: 620)
+    let style = PageStyle(fontSize: 18)
+
+    @Test func aPointOnAWordFindsThatWord() throws {
+        let text = "The quick brown fox jumps over the lazy dog, again and again and again, until the page has two lines."
+        let layout = PageLayout(text: text, style: style, size: size)
+        for word in FocusText.words(in: text) {
+            let bands = layout.bands(for: word.range)
+            #expect(!bands.isEmpty)
+            for band in bands {
+                // Bands are in Core Text's coordinates, which run up from the bottom.
+                let point = CGPoint(x: band.midX, y: size.height - band.midY)
+                let index = try #require(layout.characterIndex(at: point), "\(word.text)")
+                #expect(word.range.contains(index), "\(word.text)")
+            }
+        }
+        #expect(layout.bands(for: 0..<text.utf16.count).count > 1, "one band for each line")
+        #expect(layout.characterIndex(at: CGPoint(x: -4, y: 10)) == nil)
+        #expect(layout.characterIndex(at: CGPoint(x: 100, y: 600)) == nil, "below the last line")
+        let the = try #require(layout.bands(for: 0..<3).first)
+        let quick = try #require(layout.bands(for: 4..<9).first)
+        let gap = CGPoint(x: (the.maxX + quick.minX) / 2, y: size.height - the.midY)
+        let inGap = try #require(layout.characterIndex(at: gap), "a tap between words finds a word")
+        #expect((0..<3).contains(inGap), "the word before the gap")
+        let lastLine = try #require(layout.bands(for: 0..<text.utf16.count).first { $0.minY == layout.bands(for: 0..<text.utf16.count).map(\.minY).min() })
+        let pastEnd = CGPoint(x: min(lastLine.maxX + 20, size.width - 1), y: size.height - lastLine.midY)
+        if lastLine.maxX + 20 < size.width {
+            let end = try #require(layout.characterIndex(at: pastEnd), "right of a short last line")
+            #expect(text.utf16.count - 6..<text.utf16.count ~= end, "the line's last word")
+        }
+    }
+
+    @Test func aJapaneseTapFindsOneWordNotTheWholeRun() {
+        let text = "吾輩は猫である。名前はまだ無い。"
+        let cat = (text as NSString).range(of: "猫").location
+        let word = FocusText.wordRange(at: cat, in: text)
+        #expect(word == cat..<(cat + 1), "\(String(describing: word))")
+        let name = (text as NSString).range(of: "名前").location
+        #expect(FocusText.wordRange(at: name + 1, in: text) == name..<(name + 2))
+        #expect(FocusText.wordRange(at: 4, in: "The quick fox") == 4..<9, "spaced text is unchanged")
+    }
+
+    @Test func tappingAWordMovesTheCursorAndTheStartingPlace() async throws {
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        let library = LibraryStore(catalog: StubCatalog(), sync: LocalKeyValueSync(), defaults: defaults,
+                                   directory: URL.temporaryDirectory.appending(path: name))
+        let entry = StubCatalog().entries[0]
+        try await library.add(entry)
+        let model = ReaderModel(bookID: entry.id, library: library)
+        model.setLayout(style: style, pageSize: size, pagesPerSpread: 1)
+        await model.load()
+        #expect(model.cursor == nil)
+        #expect(model.startOffset == model.offset)
+
+        model.turn(by: 1)
+        let page = model.pages[1]
+        let pageText = model.text(onPage: 1)
+        let target = FocusText.words(in: pageText)[5]
+        let band = try #require(PageLayout(text: pageText, style: style, size: size).bands(for: target.range).first)
+        let word = try #require(model.word(at: CGPoint(x: band.midX, y: size.height - band.midY), onPage: 1))
+        #expect(word == (page.lowerBound + target.range.lowerBound)..<(page.lowerBound + target.range.upperBound))
+        #expect(model.word(at: CGPoint(x: -4, y: 10), onPage: 1) == nil)
+        #expect(model.word(at: .zero, onPage: 9999) == nil)
+
+        #expect(model.moveCursor(to: word.lowerBound + 1) == word)
+        #expect(model.cursor == word)
+        #expect(model.spread == 1)
+        #expect(model.startOffset == word.lowerBound)
+        #expect(library.book(id: entry.id)?.position == word.lowerBound)
+
+        model.turn(by: 1)
+        #expect(model.startOffset == model.pages[2].lowerBound, "off screen, the cursor does not pull reading back")
+        #expect(model.cursor == word)
+
+        // Where reading aloud stops: back to the cursor's page, on the next word.
+        model.moveCursor(to: word.upperBound)
+        #expect(model.spread == 1)
+        #expect((model.cursor?.lowerBound ?? 0) > word.upperBound, "the word after")
+
+        model.moveCursor(to: model.text.utf16.count)
+        #expect(model.cursor == nil, "past the last word")
         defaults.removePersistentDomain(forName: name)
     }
 }

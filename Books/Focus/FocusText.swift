@@ -48,6 +48,62 @@ enum FocusText {
         return words.firstIndex { $0.range.upperBound > offset } ?? words.count - 1
     }
 
+    /// The word at a text offset, or the next one when the offset falls between words.
+    /// `nil` past the last word. Agrees with `words(in:)` without splitting the whole book,
+    /// except in Japanese and Chinese, which have no spaces: there the word is found with the
+    /// system's word breaker, so a tap marks one word rather than a whole run of text.
+    static func wordRange(at offset: Int, in text: String) -> Range<Int>? {
+        let string = text as NSString
+        let length = string.length
+        if offset >= 0, offset < length, isCJK(string.character(at: offset)),
+           let word = cjkWordRange(at: offset, in: string) {
+            return word
+        }
+
+        func isSpace(_ index: Int) -> Bool {
+            guard let scalar = Unicode.Scalar(string.character(at: index)) else { return false }
+            return CharacterSet.whitespacesAndNewlines.contains(scalar)
+        }
+
+        var start = min(max(offset, 0), length)
+        while start < length, isSpace(start) {
+            start += 1
+        }
+        guard start < length else { return nil }
+        while start > 0, !isSpace(start - 1) {
+            start -= 1
+        }
+        var end = start
+        while end < length, !isSpace(end) {
+            end += 1
+        }
+        return start..<end
+    }
+
+    /// Han, kana and the CJK punctuation block: scripts written without spaces.
+    static func isCJK(_ unit: unichar) -> Bool {
+        switch unit {
+        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0xFF66...0xFF9F,
+             0xD840...0xD87F: // surrogates leading CJK Extensions B and later
+            true
+        default:
+            false
+        }
+    }
+
+    /// The word around `offset` in text without spaces, found in a window around it so the
+    /// whole book is never tokenized.
+    static func cjkWordRange(at offset: Int, in string: NSString) -> Range<Int>? {
+        let window = NSRange(location: max(0, offset - 64), length: min(string.length, offset + 64) - max(0, offset - 64))
+        let tokenizer = CFStringTokenizerCreate(nil, string as CFString, CFRange(location: window.location, length: window.length),
+                                                kCFStringTokenizerUnitWordBoundary, Locale(identifier: "ja") as CFLocale)
+        CFStringTokenizerGoToTokenAtIndex(tokenizer, offset)
+        let token = CFStringTokenizerGetCurrentTokenRange(tokenizer)
+        guard token.location != kCFNotFound, token.length > 0, token.location <= offset,
+              offset < token.location + token.length else { return nil }
+        return token.location..<(token.location + token.length)
+    }
+
     /// The letter the eye should rest on: a little left of centre, further in for longer
     /// words. Counts letters only, so opening quotes do not shift it.
     static func focusLetterIndex(in word: String) -> Int {
