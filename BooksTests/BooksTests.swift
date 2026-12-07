@@ -344,6 +344,29 @@ struct LibraryStoreTests {
         #expect(try await phone.text(for: second) == EditionCatalog.text(of: .internetArchive("scan")))
     }
 
+    @Test func aDownloadForAnOlderSourceIsNotSaved() async throws {
+        let sync = LocalKeyValueSync()
+        var time = Date(timeIntervalSince1970: 1_000)
+        let phone = makeDevice(sync: sync, catalog: EditionCatalog()) { time }
+        try await phone.add(entry)
+        let old = try #require(phone.book(id: entry.id))
+
+        // Another device moves the book to another edition, and the phone takes that in while a
+        // reader still holds the old record.
+        let tablet = makeDevice(sync: sync, catalog: EditionCatalog()) { time }
+        time = Date(timeIntervalSince1970: 2_000)
+        tablet.remove(try #require(tablet.book(id: entry.id)))
+        time = Date(timeIntervalSince1970: 3_000)
+        try await tablet.add(CatalogEntry(
+            id: entry.id, title: entry.title, author: entry.author, year: entry.year, coverID: nil,
+            sources: [.internetArchive("scan")]))
+        phone.mergeFromSync()
+
+        await #expect(throws: CancellationError.self) { try await phone.text(for: old) }
+        let current = try #require(phone.book(id: entry.id))
+        #expect(try await phone.text(for: current) == EditionCatalog.text(of: .internetArchive("scan")))
+    }
+
     @Test func theSelectedBookIsPreferredToTheMostRecent() async throws {
         var time = Date(timeIntervalSince1970: 1_000)
         let library = makeDevice(sync: LocalKeyValueSync()) { time }

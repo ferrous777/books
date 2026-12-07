@@ -245,6 +245,22 @@ struct PeripheralDrillTests {
         #expect(narrowed.round?.span == 3, "a span already wider comes in")
     }
 
+    @Test func narrowingDuringARoundRedrawsItAndDoesNotRecordItsSpan() async throws {
+        let model = model()
+        await model.flashNext()
+        let round = try #require(model.round)
+        model.choose("\(round.left) \(round.right)")
+        await model.flashNext()
+        #expect(model.round?.span == 7)
+        model.limitSpan(to: 5)
+        let narrowed = try #require(model.round)
+        #expect(narrowed.span == 5, "the words are drawn where they fit")
+        #expect(narrowed.wasNarrowed)
+        model.choose("\(narrowed.left) \(narrowed.right)")
+        #expect(model.correct == 2)
+        #expect(model.bestSpan == 4, "a round that may have been cut off doesn't set the best span")
+    }
+
     @Test func endsAfterEightRoundsWithARecord() async throws {
         let model = model()
         for _ in 0..<PeripheralDrillModel.roundCount {

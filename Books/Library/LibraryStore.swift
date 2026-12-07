@@ -108,6 +108,11 @@ final class LibraryStore {
             return saved
         }
         let (text, _) = try await catalog.text(from: [book.source])
+        // While downloading, another device may have moved the book to another edition, or
+        // deleted it. Text from the old source must not be saved under the book's ID.
+        guard let current = self.book(id: book.id), current.source == book.source else {
+            throw CancellationError()
+        }
         try save(text, for: book.id)
         if var record = records[book.id], record.length != text.utf16.count {
             record.length = text.utf16.count
