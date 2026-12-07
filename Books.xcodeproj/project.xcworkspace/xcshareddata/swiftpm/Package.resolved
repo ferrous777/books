@@ -1,0 +1,15 @@
+{
+  "originHash" : "cae7d2b3ca8a6a01cc432d314804bf1586f372a6e950a20ecc167c596e14c041",
+  "pins" : [
+    {
+      "identity" : "swiftuikit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ferrous777/SwiftUIKit.git",
+      "state" : {
+        "revision" : "f64d92ab0e823bc0a8dd7b508fec7e823abdbf11",
+        "version" : "1.0.0"
+      }
+    }
+  ],
+  "version" : 3
+}
