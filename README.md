@@ -36,5 +36,5 @@ Tests use fixed books and local storage; they never touch the network or iCloud.
 | `Books/ReadAloud` | reading aloud through SpeechKit |
 | `Books/Training` | speed-reading exercises and progress |
 | `Books/Sync` | the key-value sync store |
-| `BooksTests`, `BooksUITests` | unit and UI tests |
+| `BooksTests` | unit tests |
 
