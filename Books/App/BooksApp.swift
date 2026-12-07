@@ -30,8 +30,7 @@ struct Services {
     /// Tests run against fixed books and throwaway storage, never the network or iCloud.
     static func make() -> Services {
         let process = ProcessInfo.processInfo
-        let underTest = process.arguments.contains("-uiTesting")
-            || process.environment["XCTestConfigurationFilePath"] != nil
+        let underTest = process.environment["XCTestConfigurationFilePath"] != nil
         guard underTest else {
             let catalog = OpenLibraryCatalog()
             // Long-form audio, so reading carries on with the screen locked.
