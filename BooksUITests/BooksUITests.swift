@@ -65,5 +65,37 @@ final class BooksUITests: XCTestCase {
         app.buttons["Stop reading aloud"].tap()
         XCTAssertTrue(app.buttons["Read aloud"].waitForExistence(timeout: 5))
         XCTAssertFalse(playPause.exists)
+
+        // Training: a timed reading is measured and shows up in the progress figures.
+        if !app.buttons["Training"].exists {
+            app.navigationBars.buttons.firstMatch.tap()
+        }
+        XCTAssertTrue(app.buttons["Training"].waitForExistence(timeout: 5))
+        app.buttons["Training"].tap()
+        let timed = app.buttons["training.timedDrill"]
+        XCTAssertTrue(timed.waitForExistence(timeout: 5))
+        timed.tap()
+        let start = app.buttons["training.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let finished = app.buttons["training.finished"]
+        XCTAssertTrue(finished.waitForExistence(timeout: 5))
+        while !finished.isHittable {
+            app.swipeUp(velocity: .fast)
+        }
+        finished.tap()
+        // The test taps Finished within seconds, so the reading is normally turned away as
+        // too quick. On a slow machine it may count, and then there are questions to answer.
+        for question in 0..<3 {
+            let choice = app.buttons["training.choice.\(question).0"]
+            guard choice.waitForExistence(timeout: 1) else { break }
+            while !choice.isHittable {
+                app.swipeUp()
+            }
+            choice.tap()
+        }
+        let result = app.staticTexts.containing(NSPredicate(
+            format: "label == 'That was too quick to count' OR label ENDSWITH 'words a minute'")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
     }
 }

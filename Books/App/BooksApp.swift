@@ -13,6 +13,7 @@ struct BooksApp: App {
             RootView()
                 .environment(services.library)
                 .environment(services.readAloud)
+                .environment(services.training)
                 .environment(\.bookCatalog, services.catalog)
                 .theme(.washi)
         }
@@ -24,6 +25,7 @@ struct Services {
     let catalog: any BookCatalog
     let library: LibraryStore
     let readAloud: ReadAloudModel
+    let training: TrainingStore
 
     /// Tests run against fixed books and throwaway storage, never the network or iCloud.
     static func make() -> Services {
@@ -37,7 +39,8 @@ struct Services {
             return Services(
                 catalog: catalog,
                 library: LibraryStore(catalog: catalog, sync: CloudKeyValueSync()),
-                readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)))
+                readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)),
+                training: TrainingStore())
         }
 
         // Reading settings live in the standard defaults; start each test run from the defaults.
@@ -56,6 +59,7 @@ struct Services {
             library: LibraryStore(
                 catalog: catalog, sync: LocalKeyValueSync(),
                 defaults: defaults, directory: directory),
-            readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)))
+            readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)),
+            training: TrainingStore(defaults: defaults))
     }
 }

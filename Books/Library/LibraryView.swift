@@ -7,6 +7,7 @@ struct LibraryView: View {
     @Environment(LibraryStore.self) private var library
     @Binding var selection: Book.ID?
     @State private var isSearching = false
+    @State private var isTraining = false
 
     var body: some View {
         List(selection: $selection) {
@@ -36,6 +37,10 @@ struct LibraryView: View {
         }
         .navigationTitle("Library")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Training", systemImage: "figure.run") { isTraining = true }
+                    .keyboardShortcut("t", modifiers: .command)
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button("Find a book", systemImage: "plus") { isSearching = true }
                     .keyboardShortcut("f", modifiers: .command)
@@ -43,6 +48,9 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $isSearching) {
             SearchView()
+        }
+        .sheet(isPresented: $isTraining) {
+            TrainingView()
         }
     }
 }
