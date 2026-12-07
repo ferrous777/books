@@ -114,3 +114,7 @@ DerivedData/
 .build/
 .swiftpm/
 .DS_Store
+
+# IDEs
+.idea/
+*.iml

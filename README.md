@@ -34,4 +34,3 @@ Tests use fixed books and local storage; they never touch the network or iCloud.
 | `Books/Sync` | the key-value sync store |
 | `BooksTests`, `BooksUITests` | unit and UI tests |
 
-`client/`, `server/`, `processor/` and `docker-compose.yml` are 2020 scaffolding for an earlier web version built on an Open Library data dump. The app does not use them.
