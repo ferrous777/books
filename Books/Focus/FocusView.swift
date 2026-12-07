@@ -5,6 +5,7 @@ import SwiftUIKit
 struct FocusView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("focus.wordsPerMinute") private var savedSpeed = 300
     @AppStorage("focus.phraseLength") private var savedPhraseLength = 1
     @State private var model = FocusModel()
@@ -47,6 +48,10 @@ struct FocusView: View {
         }
         .onChange(of: model.wordsPerMinute) { _, speed in savedSpeed = speed }
         .onChange(of: model.phraseLength) { _, length in savedPhraseLength = length }
+        // Words must not go by while the screen is locked or the app is out of sight.
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { model.pause() }
+        }
         .onDisappear { model.pause() }
     }
 

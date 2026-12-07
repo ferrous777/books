@@ -69,7 +69,9 @@ enum FocusText {
     static func duration(for words: [FocusWord], wordsPerMinute: Int) -> Duration {
         let base = 60.0 / Double(max(wordsPerMinute, 1))
         var seconds = base * Double(max(words.count, 1))
-        if let last = words.last?.text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’)]")).last {
+        // Every word counts: a phrase can run across a comma or a sentence end.
+        for word in words {
+            guard let last = word.text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’)]")).last else { continue }
             if ".!?".contains(last) {
                 seconds += base * 1.2
             } else if ",;:—".contains(last) {

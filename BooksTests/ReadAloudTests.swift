@@ -111,8 +111,7 @@ struct ReadAloudTests {
 
     @Test func wordsAreReportedInBookOffsets() async {
         var moves: [Int] = []
-        model.onMove = { moves.append($0) }
-        model.start(bookID: "emma", text: Self.text, at: 6, title: "Test", author: "")
+        model.start(bookID: "emma", text: Self.text, at: 6, title: "Test", author: "", onMove: { moves.append($0) })
         await settle()
 
         engine.reachWord(10..<14)
@@ -133,8 +132,7 @@ struct ReadAloudTests {
 
     @Test func readsToTheEndThenStops() async {
         var stoppedAt: Int?
-        model.onStop = { stoppedAt = $0 }
-        model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "")
+        model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "", onStop: { stoppedAt = $0 })
         await settle()
 
         for _ in 0..<4 {
@@ -149,8 +147,7 @@ struct ReadAloudTests {
 
     @Test func stoppingReportsThePlaceReached() async {
         var stoppedAt: Int?
-        model.onStop = { stoppedAt = $0 }
-        model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "")
+        model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "", onStop: { stoppedAt = $0 })
         await settle()
         engine.finish()
         await settle()
@@ -194,7 +191,9 @@ struct ReadAloudTests {
     }
 
     @Test func aReadingBelongsToOneBook() async {
-        model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "")
+        var emmaStoppedAt: Int?
+        var persuasionStoppedAt: Int?
+        model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "", onStop: { emmaStoppedAt = $0 })
         await settle()
         engine.reachWord(0..<5)
         await settle()
@@ -203,15 +202,18 @@ struct ReadAloudTests {
         #expect(model.wordRange(in: "emma") == 0..<5)
         #expect(model.wordRange(in: "persuasion") == nil)
 
-        // Starting another book ends the first reading and reports its place.
-        var stoppedAt: Int?
-        model.onStop = { stoppedAt = $0 }
-        model.start(bookID: "persuasion", text: Self.text, at: 23, title: "Other", author: "")
+        // Starting another book, as a second window does, ends the first reading and
+        // reports its place to the first book, not the new one.
+        model.start(
+            bookID: "persuasion", text: Self.text, at: 23, title: "Other", author: "",
+            onStop: { persuasionStoppedAt = $0 })
         await settle()
-        #expect(stoppedAt == 0)
+        #expect(emmaStoppedAt == 0)
+        #expect(persuasionStoppedAt == nil, "the first book's place is not saved into the second")
         #expect(model.isReading("persuasion"))
         #expect(!model.isReading("emma"))
         model.stop()
+        #expect(persuasionStoppedAt == 23)
         #expect(model.bookID == nil)
     }
 

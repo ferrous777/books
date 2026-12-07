@@ -49,6 +49,9 @@ struct FocusTextTests {
         #expect(seconds(["truth.”"]) == seconds(["truth."]))
         #expect(seconds(["universally"]) > seconds(["truth"]))
         #expect(abs(seconds(["a", "single", "man"]) - 0.6) < 0.0001)
+        // Punctuation counts wherever it falls in a phrase, not only on the last word.
+        #expect(abs(seconds(["One", "two", "three.", "Four"]) - (0.8 + 0.2 * 1.2)) < 0.0001)
+        #expect(abs(seconds(["Yes,", "he", "said.", "No"]) - (0.8 + 0.2 * 0.5 + 0.2 * 1.2)) < 0.0001)
     }
 }
 
@@ -80,6 +83,32 @@ struct FocusModelTests {
         model.play()
         #expect(model.index == 0, "playing again at the end starts over")
         model.pause()
+    }
+
+    @Test func openedOnTheLastPhraseItPlaysFromThere() async {
+        // "Eight" is within the last four words, so a four-word phrase reaches the end.
+        let model = await makeModel(phrase: 4, at: 36)
+        #expect(model.phrase.map(\.text) == ["Eight", "nine."])
+        #expect(model.isAtEnd)
+        model.play()
+        #expect(model.phrase.map(\.text) == ["Eight", "nine."], "it does not jump to the beginning")
+        while model.isPlaying { await Task.yield() }
+        #expect(model.offset == 36)
+
+        // Paused on the last phrase, it carries on from there too.
+        let paused = await makeModel(at: 42)
+        paused.play()
+        paused.pause()
+        paused.play()
+        #expect(paused.phrase.map(\.text) == ["nine."])
+        paused.pause()
+    }
+
+    @Test func beforeTheWordsLoadThePlaceIsWhereItOpened() async {
+        let model = FocusModel()
+        #expect(model.offset == 0)
+        await model.load(text: "", at: 250)
+        #expect(model.offset == 250, "closing early must not send the reader back to the start")
     }
 
     @Test func pauseHoldsThePlace() async {

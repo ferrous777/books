@@ -32,9 +32,9 @@ final class ReadAloudModel {
 
     let speaker: Speaker
     /// Called as reading moves on, so the reader can follow.
-    @ObservationIgnored var onMove: (@MainActor (Int) -> Void)?
+    @ObservationIgnored private var onMove: (@MainActor (Int) -> Void)?
     /// Called once when reading stops, with the place to save.
-    @ObservationIgnored var onStop: (@MainActor (Int) -> Void)?
+    @ObservationIgnored private var onStop: (@MainActor (Int) -> Void)?
 
     @ObservationIgnored private let session: PlaybackSession
     @ObservationIgnored private var text = ""
@@ -54,11 +54,18 @@ final class ReadAloudModel {
         self.session = session
     }
 
-    /// Starts reading from a place in the book.
+    /// Starts reading from a place in the book. A reading already under way stops first
+    /// and reports its place to whoever started it, not to these callbacks.
+    /// - Parameters:
+    ///   - onMove: Called as reading moves on, so the reader can follow.
+    ///   - onStop: Called once when this reading stops, with the place to save.
     func start(
-        bookID: String, text: String, at offset: Int, language: String = "en", title: String, author: String
+        bookID: String, text: String, at offset: Int, language: String = "en", title: String, author: String,
+        onMove: (@MainActor (Int) -> Void)? = nil, onStop: (@MainActor (Int) -> Void)? = nil
     ) {
         stop()
+        self.onMove = onMove
+        self.onStop = onStop
         self.bookID = bookID
         self.text = text
         self.language = language

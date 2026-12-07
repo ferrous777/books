@@ -70,7 +70,11 @@ final class ReaderModel {
             text = try await library.text(for: book)
             state = .ready
             if let layout {
-                await paginate(layout)
+                // Through `layoutTask`, so a new layout cancels this one too.
+                layoutTask?.cancel()
+                let task = Task { await paginate(layout) }
+                layoutTask = task
+                await task.value
             }
         } catch {
             state = .failed
@@ -128,9 +132,15 @@ final class ReaderModel {
 
     private func paginate(_ layout: Layout) async {
         let text = text
-        let pages = await Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) {
             Paginator.pages(in: text, style: layout.style, size: layout.size)
-        }.value
+        }
+        // A detached task is not cancelled with this one, so pass the cancellation on.
+        let pages = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
         guard !Task.isCancelled, layout == self.layout else { return }
 
         let position = library.book(id: bookID)?.position ?? 0

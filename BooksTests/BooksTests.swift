@@ -19,6 +19,18 @@ struct BookTextTests {
         #expect(BookText.reflowed("") == "")
         #expect(BookText.reflowed("\n\n  \n") == "")
     }
+
+    @Test func aShortWorkIsReadableButAnErrorPageIsNot() {
+        let poem = "So much depends upon a red wheel barrow glazed with rain water beside the white chickens. " +
+            "That is the whole of it, and it is a poem."
+        #expect(poem.count < 2000)
+        #expect(BookText.isReadable(poem))
+        #expect(BookText.isReadable(StubCatalog.sampleText))
+        #expect(!BookText.isReadable(""))
+        #expect(!BookText.isReadable("Item not available"), "an empty scan")
+        let page = "<!DOCTYPE html> <html><body>" + String(repeating: "The item you asked for could not be found. ", count: 20)
+        #expect(!BookText.isReadable(page))
+    }
 }
 
 struct CatalogTests {
@@ -99,6 +111,15 @@ struct PaginatorTests {
         #expect(Paginator.pages(in: "\n\n\n", style: style, size: phone).isEmpty)
     }
 
+    @Test func stopsWhenItsTaskIsCancelled() async {
+        let (text, style, phone) = (text, style, phone)
+        let pages = await Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return Paginator.pages(in: text, style: style, size: phone)
+        }.value
+        #expect(pages.isEmpty, "a cancelled layout does not go through the whole book")
+    }
+
     @Test func findsThePageHoldingAnOffset() {
         let pages = [0..<100, 102..<200, 200..<300]
         #expect(Paginator.pageIndex(containing: 0, in: pages) == 0)
@@ -128,10 +149,34 @@ struct PaginatorTests {
     }
 }
 
+/// Something for a download to wait on, so a test can act while it is under way.
+@MainActor
+private final class DownloadHook {
+    var run: () async -> Void = {}
+    func fire() async { await run() }
+}
+
+/// A catalog whose text differs by source, as editions do.
+private struct EditionCatalog: BookCatalog {
+    var hook: DownloadHook?
+
+    static func text(of source: TextSource) -> String {
+        "This is the text of the edition that came from \(source.name)."
+    }
+
+    func search(_ query: String) async throws -> [CatalogEntry] { [] }
+
+    func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
+        guard let source = sources.first else { throw CatalogError.textUnavailable }
+        await hook?.fire()
+        return (Self.text(of: source), source)
+    }
+}
+
 /// One simulated device: its own settings and files, sharing a sync store with others.
 @MainActor
 private func makeDevice(
-    sync: LocalKeyValueSync, catalog: StubCatalog = StubCatalog(), clock: @escaping () -> Date = Date.init
+    sync: LocalKeyValueSync, catalog: any BookCatalog = StubCatalog(), clock: @escaping () -> Date = Date.init
 ) -> LibraryStore {
     let name = "BooksTests-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: name)!
@@ -249,6 +294,68 @@ struct LibraryStoreTests {
         try await tablet.add(entry)
         phone.mergeFromSync()
         #expect(phone.contains(entry), "a removed book can be added again")
+    }
+
+    @Test func aBookSyncedInDuringItsDownloadKeepsItsPlace() async throws {
+        let sync = LocalKeyValueSync()
+        var time = Date(timeIntervalSince1970: 1_000)
+        let hook = DownloadHook()
+        let tablet = makeDevice(sync: sync) { time }
+        let phone = makeDevice(sync: sync, catalog: EditionCatalog(hook: hook)) { time }
+        // While the phone downloads, the tablet adds the same book and reads some of it.
+        hook.run = {
+            try? await tablet.add(entry)
+            time = Date(timeIntervalSince1970: 2_000)
+            tablet.setPosition(500, for: entry.id)
+            phone.mergeFromSync()
+            time = Date(timeIntervalSince1970: 3_000)
+        }
+
+        try await phone.add(entry)
+        #expect(phone.book(id: entry.id)?.position == 500)
+        #expect(phone.downloading.isEmpty)
+        tablet.mergeFromSync()
+        #expect(tablet.book(id: entry.id)?.position == 500, "the place is not reset on other devices")
+    }
+
+    @Test func aChangeOfSourceDropsTheSavedText() async throws {
+        let sync = LocalKeyValueSync()
+        var time = Date(timeIntervalSince1970: 1_000)
+        let phone = makeDevice(sync: sync, catalog: EditionCatalog()) { time }
+        try await phone.add(entry)
+        let first = try #require(phone.book(id: entry.id))
+        #expect(try await phone.text(for: first) == EditionCatalog.text(of: .gutenberg("1342")))
+
+        // Another device removes the book and adds it again from a different source. The
+        // phone was offline for the removal and sees only the final record.
+        let tablet = makeDevice(sync: sync, catalog: EditionCatalog()) { time }
+        time = Date(timeIntervalSince1970: 2_000)
+        tablet.remove(try #require(tablet.book(id: entry.id)))
+        time = Date(timeIntervalSince1970: 3_000)
+        try await tablet.add(CatalogEntry(
+            id: entry.id, title: entry.title, author: entry.author, year: entry.year, coverID: nil,
+            sources: [.internetArchive("scan")]))
+        tablet.setPosition(40, for: entry.id)
+
+        phone.mergeFromSync()
+        let second = try #require(phone.book(id: entry.id))
+        #expect(second.source == .internetArchive("scan"))
+        #expect(second.position == 40)
+        #expect(try await phone.text(for: second) == EditionCatalog.text(of: .internetArchive("scan")))
+    }
+
+    @Test func theSelectedBookIsPreferredToTheMostRecent() async throws {
+        var time = Date(timeIntervalSince1970: 1_000)
+        let library = makeDevice(sync: LocalKeyValueSync()) { time }
+        #expect(library.book(preferring: nil) == nil)
+        try await library.add(entry)
+        time = Date(timeIntervalSince1970: 2_000)
+        try await library.add(other)
+
+        #expect(library.books.first?.id == other.id)
+        #expect(library.book(preferring: entry.id)?.id == entry.id, "the book open in the window, not the newest")
+        #expect(library.book(preferring: nil)?.id == other.id)
+        #expect(library.book(preferring: "gone")?.id == other.id)
     }
 
     @Test func aDeviceThatWasOfflineSendsItsChangesUp() async throws {

@@ -10,6 +10,14 @@ struct TrainingView: View {
     @Environment(LibraryStore.self) private var library
     @State private var passage: Passage?
 
+    /// The book open in the window training was started from, if any.
+    var selectedBookID: Book.ID?
+
+    /// The book passages come from: the selected one, or else the most recent.
+    private var book: Book? {
+        library.book(preferring: selectedBookID)
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -34,7 +42,7 @@ struct TrainingView: View {
                 } header: {
                     Text("Exercises")
                 } footer: {
-                    Text(library.books.first.map { "Passages come from \($0.title), from where you are reading." }
+                    Text(book.map { "Passages come from \($0.title), from where you are reading." }
                          ?? "Add a book to practise on its text. Until then, exercises use a built-in passage.")
                 }
             }
@@ -65,8 +73,12 @@ struct TrainingView: View {
     /// A passage from the book being read, or the built-in one.
     private func loadPassage() async {
         guard passage == nil else { return }
-        if let book = library.books.first, let text = try? await library.text(for: book) {
-            let made = Passage.make(from: text, at: book.position)
+        if let book, let text = try? await library.text(for: book) {
+            // Off the main actor: making a passage splits the whole book into words.
+            let position = book.position
+            let made = await Task.detached(priority: .userInitiated) {
+                Passage.make(from: text, at: position)
+            }.value
             passage = made.wordCount >= 60 ? made : .sample
         } else {
             passage = .sample
@@ -308,6 +320,11 @@ struct PeripheralDrillView: View {
     @State private var model: PeripheralDrillModel
     @State private var saved = false
 
+    private static let fontSize: CGFloat = 22
+    /// The width of one character of the flashed words, which are set in a monospaced font.
+    private static let characterWidth = ("m" as NSString)
+        .size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)]).width
+
     init(passage: Passage) {
         _model = State(initialValue: PeripheralDrillModel(passage: passage))
     }
@@ -322,13 +339,16 @@ struct PeripheralDrillView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 Text("•")
                     .foregroundStyle(theme.colors.feedback.danger.onSurface)
-                    .padding(.horizontal, CGFloat(model.round?.span ?? 4) * 6)
+                    .padding(.horizontal, CGFloat(model.round?.span ?? 4) * PeripheralDrillModel.pointsPerSpan)
                 Text(model.stage == .flashing ? model.round?.right ?? "" : "")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.system(size: 22, design: .monospaced))
+            .font(.system(size: Self.fontSize, design: .monospaced))
             .foregroundStyle(theme.colors.text.primary)
             .frame(height: 80)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                model.limitSpan(to: PeripheralDrillModel.widestSpan(fitting: width, characterWidth: Self.characterWidth))
+            }
             .accessibilityHidden(true)
 
             switch model.stage {

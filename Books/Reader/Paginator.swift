@@ -24,11 +24,12 @@ struct PageStyle: Hashable, Sendable {
 /// Splits a book into pages that each fill a given size.
 enum Paginator {
     /// The UTF-16 range of text on each page, in order. Together the ranges cover the
-    /// whole text apart from blank lines that would fall at the top of a page.
+    /// whole text apart from blank lines that would fall at the top of a page. Stops early,
+    /// with the pages found so far, when its task is cancelled.
     static func pages(in text: String, style: PageStyle, size: CGSize) -> [Range<Int>] {
         let string = text as NSString
         let length = string.length
-        guard length > 0, size.width >= 40, size.height >= 40 else { return [] }
+        guard length > 0, size.width >= 40, size.height >= 40, !Task.isCancelled else { return [] }
 
         let framesetter = CTFramesetterCreateWithAttributedString(
             NSAttributedString(string: text, attributes: style.attributes()))
@@ -37,7 +38,7 @@ enum Paginator {
 
         var pages: [Range<Int>] = []
         var location = 0
-        while location < length {
+        while location < length, !Task.isCancelled {
             while location < length, string.character(at: location) == newline {
                 location += 1
             }

@@ -20,6 +20,10 @@ final class FocusModel {
     private(set) var phraseLength: Int
 
     @ObservationIgnored private var player: Task<Void, Never>?
+    /// True once playback has run through the last phrase, until the reader moves.
+    @ObservationIgnored private var hasFinished = false
+    /// The place focus mode was opened at, kept until the words have loaded.
+    @ObservationIgnored private var startOffset = 0
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
 
     /// - Parameter sleep: Waits between flashes. Tests pass one that returns at once.
@@ -35,8 +39,10 @@ final class FocusModel {
 
     /// Loads a book's text and starts at the word nearest a text offset.
     func load(text: String, at offset: Int) async {
+        startOffset = offset
         let words = await Task.detached(priority: .userInitiated) { FocusText.words(in: text) }.value
         self.words = words
+        hasFinished = false
         index = FocusText.wordIndex(at: offset, in: words)
     }
 
@@ -45,9 +51,10 @@ final class FocusModel {
         Array(words[min(index, words.count)..<min(index + phraseLength, words.count)])
     }
 
-    /// Where the reader is in the text: the start of the phrase on screen.
+    /// Where the reader is in the text: the start of the phrase on screen. Before the
+    /// words have loaded it is the place focus mode was opened at.
     var offset: Int {
-        words.indices.contains(index) ? words[index].range.lowerBound : 0
+        words.indices.contains(index) ? words[index].range.lowerBound : startOffset
     }
 
     var progress: Double {
@@ -65,7 +72,10 @@ final class FocusModel {
 
     func play() {
         guard !isPlaying, !words.isEmpty else { return }
-        if isAtEnd { index = 0 }
+        // Start over only after playing to the end. Opening or pausing on the last phrase
+        // plays that phrase.
+        if hasFinished { index = 0 }
+        hasFinished = false
         isPlaying = true
         player = Task { [weak self] in
             while let self, !Task.isCancelled, self.isPlaying {
@@ -73,6 +83,7 @@ final class FocusModel {
                 guard !Task.isCancelled, self.isPlaying else { return }
                 if self.isAtEnd {
                     self.isPlaying = false
+                    self.hasFinished = true
                     return
                 }
                 self.index += self.phraseLength
@@ -93,12 +104,14 @@ final class FocusModel {
     /// Steps back or forward by phrases, for rereading. Pauses first.
     func step(by phrases: Int) {
         pause()
+        hasFinished = false
         index = min(max(index + phrases * phraseLength, 0), max(words.count - 1, 0))
     }
 
     /// Jumps back to the start of the current sentence, or the one before if already there.
     func backToSentenceStart() {
         pause()
+        hasFinished = false
         var candidate = index
         if candidate > 0, Self.endsSentence(words[candidate - 1].text) {
             candidate -= 1

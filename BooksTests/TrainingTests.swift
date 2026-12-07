@@ -100,6 +100,17 @@ struct GuidedReadingTests {
         #expect(model.index == held)
     }
 
+    @Test func aPausedRunnerDoesNotStopTheOneThatReplacesIt() async {
+        let model = model(.pacer)
+        // All before the first runner has had a turn.
+        model.start()
+        model.pause()
+        model.start()
+        for _ in 0..<200 where !model.isFinished { await Task.yield() }
+        #expect(model.isFinished, "the resumed exercise runs to the end")
+        #expect(!model.isRunning)
+    }
+
     @Test func speedStaysInRangeAndRestartBeginsAgain() async {
         let model = model(.pacer, speed: 5000)
         #expect(model.wordsPerMinute == 900)
@@ -194,6 +205,44 @@ struct PeripheralDrillTests {
         await model.flashNext()
         #expect(model.round?.span == 5)
         #expect(model.correct == 1)
+    }
+
+    @Test func oneWordAloneDoesNotGiveAwayThePair() async throws {
+        let model = model()
+        for _ in 0..<PeripheralDrillModel.roundCount {
+            await model.flashNext()
+            let round = try #require(model.round)
+            let pairs = round.choices.map { $0.split(separator: " ").map(String.init) }
+            #expect(Set(round.choices).count == 4)
+            #expect(pairs.filter { $0[0] == round.left }.count == 2, "the left word is in a wrong pair too")
+            #expect(pairs.filter { $0[1] == round.right }.count == 2, "the right word is in a wrong pair too")
+            #expect(round.choices.filter { $0 == "\(round.left) \(round.right)" }.count == 1)
+            model.choose("\(round.left) \(round.right)")
+        }
+    }
+
+    @Test func theSpanStaysWithinWhatFitsOnScreen() async throws {
+        // A portrait iPhone: about 354 points across, with 13-point characters.
+        let widest = PeripheralDrillModel.widestSpan(fitting: 354, characterWidth: 13.2)
+        #expect(widest == 13)
+        #expect(CGFloat(widest * 2) * PeripheralDrillModel.pointsPerSpan + 13.2 * 15 <= 354)
+        #expect(PeripheralDrillModel.widestSpan(fitting: 2000, characterWidth: 13.2) == 24)
+        #expect(PeripheralDrillModel.widestSpan(fitting: 100, characterWidth: 13.2) == 2)
+
+        let model = model()
+        model.limitSpan(to: widest)
+        for _ in 0..<PeripheralDrillModel.roundCount {
+            await model.flashNext()
+            let round = try #require(model.round)
+            #expect(round.span <= widest)
+            model.choose("\(round.left) \(round.right)")
+        }
+        #expect(model.record()?.span == widest, "the recorded span is one that was fully visible")
+
+        let narrowed = self.model()
+        narrowed.limitSpan(to: 3)
+        await narrowed.flashNext()
+        #expect(narrowed.round?.span == 3, "a span already wider comes in")
     }
 
     @Test func endsAfterEightRoundsWithARecord() async throws {
