@@ -187,6 +187,50 @@ private func makeDevice(
 }
 
 @MainActor
+struct SyncLimitTests {
+    let entry = StubCatalog().entries[0]
+    let other = StubCatalog().entries[1]
+
+    @Test func oldRemovalsAreForgottenEverywhere() async throws {
+        let sync = LocalKeyValueSync()
+        var date = Date(timeIntervalSince1970: 1_000_000_000)
+        let phone = makeDevice(sync: sync, clock: { date })
+        try await phone.add(entry)
+        try await phone.add(other)
+        phone.remove(try #require(phone.book(id: entry.id)))
+        #expect(sync.allRecords().count == 2, "a recent removal is kept so it can sync")
+
+        date += LibraryStore.deletionRetention + 60
+        #expect(phone.pruneDeletions())
+        #expect(phone.records[entry.id] == nil)
+        #expect(phone.records[other.id] != nil, "books still in the library stay")
+        #expect(sync.allRecords().keys.sorted() == ["book.\(other.id)"])
+        #expect(!phone.pruneDeletions(), "nothing left to prune")
+    }
+
+    @Test func aDeviceClearsExpiredRemovalsItNeverSaw() async throws {
+        let sync = LocalKeyValueSync()
+        var date = Date(timeIntervalSince1970: 1_000_000_000)
+        let phone = makeDevice(sync: sync, clock: { date })
+        try await phone.add(entry)
+        phone.remove(try #require(phone.book(id: entry.id)))
+
+        date += LibraryStore.deletionRetention + 60
+        let tablet = makeDevice(sync: sync, clock: { date })
+        #expect(tablet.records.isEmpty)
+        #expect(sync.allRecords().isEmpty)
+    }
+
+    @Test func aFullStoreIsReported() {
+        let sync = LocalKeyValueSync()
+        let library = makeDevice(sync: sync)
+        #expect(!library.syncIsFull)
+        sync.onQuotaExceeded?()
+        #expect(library.syncIsFull)
+    }
+}
+
+@MainActor
 struct LibraryStoreTests {
     let entry = StubCatalog().entries[0]
     let other = StubCatalog().entries[1]

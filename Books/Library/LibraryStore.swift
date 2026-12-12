@@ -10,6 +10,13 @@ final class LibraryStore {
     private(set) var records: [String: Book] = [:]
     /// Ids of catalog entries being downloaded.
     private(set) var downloading: Set<String> = []
+    /// True once iCloud reports the library is too big to sync. Changes stay on this device.
+    private(set) var syncIsFull = false
+
+    /// How long a removed book's record is kept so the removal reaches other devices. After
+    /// that it is deleted, which keeps the library under iCloud's key-value limits. A device
+    /// that stays offline longer than this may bring a removed book back.
+    static let deletionRetention: TimeInterval = 90 * 24 * 60 * 60
 
     /// The books to show, most recently read or added first.
     var books: [Book] {
@@ -44,6 +51,7 @@ final class LibraryStore {
         }
         mergeFromSync()
         sync.onExternalChange = { [weak self] in self?.mergeFromSync() }
+        sync.onQuotaExceeded = { [weak self] in self?.syncIsFull = true }
     }
 
     func contains(_ entry: CatalogEntry) -> Bool {
@@ -169,8 +177,28 @@ final class LibraryStore {
                 sync.set(data, forKey: Self.syncPrefix + id)
             }
         }
-        if changed {
+        if pruneDeletions() || changed {
             saveLocally()
         }
+    }
+
+    /// Forgets removed books whose removal is older than `deletionRetention`, here and in
+    /// the sync store. Returns true when anything was forgotten.
+    @discardableResult
+    func pruneDeletions() -> Bool {
+        let cutoff = now().addingTimeInterval(-Self.deletionRetention)
+        let expired = records.values.filter { $0.isDeleted && $0.updatedAt < cutoff }.map(\.id)
+        for id in expired {
+            records[id] = nil
+            sync.remove(forKey: Self.syncPrefix + id)
+        }
+        // Records another device synced but this one never merged, such as ones it found
+        // already expired, are cleared too.
+        for (key, data) in sync.allRecords() where key.hasPrefix(Self.syncPrefix) {
+            if let book = try? JSONDecoder().decode(Book.self, from: data), book.isDeleted, book.updatedAt < cutoff {
+                sync.remove(forKey: key)
+            }
+        }
+        return !expired.isEmpty
     }
 }
