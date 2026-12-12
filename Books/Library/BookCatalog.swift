@@ -7,7 +7,7 @@ enum CatalogError: Error, Equatable {
 
 /// Finds public-domain books and downloads their text.
 protocol BookCatalog: Sendable {
-    func search(_ query: String) async throws -> [CatalogEntry]
+    func search(_ query: CatalogQuery) async throws -> CatalogPage
     /// Tries each source in order and returns the first text that downloads, with its source.
     func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource)
 }
@@ -16,21 +16,18 @@ protocol BookCatalog: Sendable {
 struct OpenLibraryCatalog: BookCatalog {
     var session: URLSession = .shared
 
-    func search(_ query: String) async throws -> [CatalogEntry] {
-        var components = URLComponents(string: "https://openlibrary.org/search.json")!
-        components.queryItems = [
-            URLQueryItem(name: "q", value: query),
-            URLQueryItem(name: "has_fulltext", value: "true"),
-            URLQueryItem(name: "fields", value: "key,title,author_name,first_publish_year,ia,ebook_access,id_project_gutenberg,cover_i"),
-            URLQueryItem(name: "limit", value: "40")
-        ]
-        let (data, response) = try await session.data(from: components.url!)
+    func search(_ query: CatalogQuery) async throws -> CatalogPage {
+        let (data, response) = try await session.data(from: query.url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try Self.entries(fromSearchResponse: data)
+        return try Self.page(fromSearchResponse: data)
     }
 
     /// Reads a search response, keeping only public-domain books that have text to download.
     static func entries(fromSearchResponse data: Data) throws -> [CatalogEntry] {
+        try page(fromSearchResponse: data).entries
+    }
+
+    static func page(fromSearchResponse data: Data) throws -> CatalogPage {
         struct Response: Decodable {
             struct Doc: Decodable {
                 let key: String
@@ -41,11 +38,19 @@ struct OpenLibraryCatalog: BookCatalog {
                 let ebook_access: String?
                 let id_project_gutenberg: [String]?
                 let cover_i: Int?
+                let subject: [String]?
+                let language: [String]?
+                let readinglog_count: Int?
+                let ratings_average: Double?
+                let ratings_count: Int?
+                let edition_count: Int?
             }
+            let numFound: Int?
             let docs: [Doc]
         }
 
-        return try JSONDecoder().decode(Response.self, from: data).docs.compactMap { doc in
+        let response = try JSONDecoder().decode(Response.self, from: data)
+        let entries: [CatalogEntry] = response.docs.compactMap { doc in
             guard doc.ebook_access == "public", let title = doc.title else { return nil }
             // Gutenberg's text is proofread, so it goes first; a few fallbacks are plenty.
             let sources = (doc.id_project_gutenberg ?? []).prefix(2).map(TextSource.gutenberg)
@@ -57,9 +62,17 @@ struct OpenLibraryCatalog: BookCatalog {
                 author: (doc.author_name ?? []).joined(separator: ", "),
                 year: doc.first_publish_year,
                 coverID: doc.cover_i,
-                sources: sources
+                sources: sources,
+                authors: doc.author_name ?? [],
+                subjects: doc.subject ?? [],
+                languages: doc.language ?? [],
+                readers: doc.readinglog_count,
+                averageRating: doc.ratings_average,
+                ratingCount: doc.ratings_count,
+                editionCount: doc.edition_count
             )
         }
+        return CatalogPage(entries: entries, total: response.numFound ?? entries.count)
     }
 
     func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
@@ -87,17 +100,34 @@ struct StubCatalog: BookCatalog {
 
     var entries: [CatalogEntry] = [
         CatalogEntry(id: "OL66554W", title: "Pride and Prejudice", author: "Jane Austen", year: 1813,
-                     coverID: nil, sources: [.gutenberg("1342")]),
+                     coverID: nil, sources: [.gutenberg("1342")], authors: ["Jane Austen"],
+                     subjects: ["Fiction", "Courtship", "England"], languages: ["eng"],
+                     readers: 4200, averageRating: 4.2, ratingCount: 900, editionCount: 1200),
         CatalogEntry(id: "OL1168007W", title: "The Adventures of Sherlock Holmes", author: "Arthur Conan Doyle",
-                     year: 1892, coverID: nil, sources: [.internetArchive("adventuresofsher00doyl")])
+                     year: 1892, coverID: nil, sources: [.internetArchive("adventuresofsher00doyl")],
+                     authors: ["Arthur Conan Doyle"], subjects: ["Fiction", "Detective and mystery stories"],
+                     languages: ["eng"], readers: 3100, averageRating: 4.3, ratingCount: 700, editionCount: 400)
     ]
     var text = StubCatalog.sampleText
     var failsDownloads = false
 
-    func search(_ query: String) async throws -> [CatalogEntry] {
-        let query = query.trimmingCharacters(in: .whitespaces)
-        return entries.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-            || $0.author.localizedCaseInsensitiveContains(query) }
+    func search(_ query: CatalogQuery) async throws -> CatalogPage {
+        let text = query.trimmedText
+        let found = entries.filter { entry in
+            (text.isEmpty || entry.title.localizedCaseInsensitiveContains(text)
+                || entry.author.localizedCaseInsensitiveContains(text))
+                && query.filters.allSatisfy { $0.isExcluded != Self.matches(entry, $0.filter) }
+        }
+        return CatalogPage(entries: found, total: found.count)
+    }
+
+    static func matches(_ entry: CatalogEntry, _ filter: CatalogFilter) -> Bool {
+        switch filter {
+        case .subject(let subject): entry.subjects.contains { $0.caseInsensitiveCompare(subject) == .orderedSame }
+        case .author(let author): entry.authors.contains(author)
+        case .language(let code): entry.languages.contains(code)
+        case .era(let era): entry.year.map(era.contains) ?? false
+        }
     }
 
     func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
