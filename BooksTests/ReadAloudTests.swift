@@ -600,6 +600,57 @@ struct LongSentenceTests {
         #expect(model.charactersPerSecond != rate, "the pace is learned from the finished piece")
     }
 
+    /// A retry reads on from where speaking began, not from the start of the piece.
+    @Test func aRetryAfterATapReadsOnlyFromTheTap() async throws {
+        engine.failsLongerThan = 120
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        let tap = (Self.dorian as NSString).range(of: "Lord Henry Wotton").location
+        model.start(bookID: "dorian", text: Self.dorian, at: tap, title: "Dorian Gray", author: "")
+        await readToTheEnd(model)
+        let rest = (Self.dorian as NSString).substring(from: tap).replacingOccurrences(of: "\n\n", with: " ")
+        #expect(engine.finished.joined(separator: " ") == rest, "nothing before the tap is read")
+    }
+
+    @Test func aVoiceThatFailsAfterATapSavesTheTap() async {
+        engine.failsLongerThan = 0
+        var stoppedAt: Int?
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        let tap = (Self.dorian as NSString).range(of: "Lord Henry Wotton").location
+        model.start(bookID: "dorian", text: Self.dorian, at: tap, title: "Dorian Gray", author: "",
+                    onStop: { stoppedAt = $0 })
+        await readToTheEnd(model)
+        #expect(stoppedAt == tap, "the place saved is where the voice failed, not the piece's start")
+    }
+
+    @Test func anotherSpeedStartsThePaceAfresh() async throws {
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        model.tickInterval = nil
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        model.advance(by: 8)
+        engine.finish()
+        await settle()
+        let learned = model.charactersPerSecond
+        #expect(learned != ReadAloudModel.typicalCharactersPerSecond, "learned from the first piece")
+
+        // Slowed down part-way: the pieces already queued keep the old speed and the
+        // learned pace; the first at the new speed starts from the typical pace for it.
+        model.speaker.preferences.speechRate = 0.25
+        for _ in 0..<2 {
+            engine.finish()
+            await settle()
+        }
+        #expect(model.charactersPerSecond == learned)
+        engine.finish()
+        await settle()
+        #expect(engine.spoken.last?.rate == 0.25)
+        #expect(model.charactersPerSecond == ReadAloudModel.typicalCharactersPerSecond * 0.5)
+        let start = model.offset
+        model.advance(by: 2)
+        #expect(model.offset == start + Int(2 * ReadAloudModel.typicalCharactersPerSecond * 0.5),
+                "a slower voice is not run ahead of")
+    }
+
     @Test func aSystemVoiceIsFollowedByItsWordsAlone() async {
         let model = readAloudModel(engine: engine, system: system)
         model.tickInterval = nil

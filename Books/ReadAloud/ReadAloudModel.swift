@@ -54,8 +54,9 @@ final class ReadAloudModel {
     @ObservationIgnored private var nextParagraph = 0
     /// Sentences of the paragraphs already opened that are still to be handed to the speaker.
     @ObservationIgnored private var waitingSentences: [Range<Int>] = []
-    /// The sentence each queued request speaks, as a range in the book.
-    @ObservationIgnored private var queued: [UUID: Range<Int>] = [:]
+    /// The piece each queued request speaks, as a range in the book, and where in the book
+    /// speaking it starts: later than the piece when reading began part-way through it.
+    @ObservationIgnored private var queued: [UUID: (range: Range<Int>, from: Int)] = [:]
     @ObservationIgnored private var listener: Task<Void, Never>?
     /// The longest piece handed to the voice at once. Shrinks for the rest of a reading
     /// when the voice cannot speak a piece, as a neural voice cannot past its limit.
@@ -71,6 +72,8 @@ final class ReadAloudModel {
     @ObservationIgnored var tickInterval: Duration? = .milliseconds(250)
     /// Characters a neural voice speaks a second, learned from the pieces it finishes.
     @ObservationIgnored private(set) var charactersPerSecond = ReadAloudModel.typicalCharactersPerSecond
+    /// The voice and speed the pace was learned for. Another voice or speed starts afresh.
+    @ObservationIgnored private var paceVoice: (id: String?, rate: Float)?
 
     /// How many sentences are queued ahead, so there is no gap between them.
     private static let lookahead = 2
@@ -101,6 +104,8 @@ final class ReadAloudModel {
         stop()
         pieceLimit = Self.defaultPieceLimit
         failures = [:]
+        paceVoice = nil
+        charactersPerSecond = Self.typicalCharactersPerSecond
         self.onMove = onMove
         self.onStop = onStop
         self.bookID = bookID
@@ -194,7 +199,7 @@ final class ReadAloudModel {
             let start = max((offset ?? range.lowerBound) - range.lowerBound, 0)
             offset = nil
             if let id = speaker.enqueue(sentence, language: language, startingAt: start) {
-                queued[id] = range
+                queued[id] = (range, range.lowerBound + start)
             }
         }
     }
@@ -212,18 +217,21 @@ final class ReadAloudModel {
     }
 
     /// The voice could not speak a piece. Rather than skip it, read it again in smaller
-    /// pieces, and stop if the voice keeps failing at the same place.
-    private func recover(from piece: Range<Int>) {
-        failures[piece.lowerBound, default: 0] += 1
-        guard failures[piece.lowerBound, default: 0] < Self.failuresBeforeStopping else {
+    /// pieces from where speaking it began, and stop there if the voice keeps failing.
+    private func recover(from piece: Range<Int>, at start: Int) {
+        failures[start, default: 0] += 1
+        guard failures[start, default: 0] < Self.failuresBeforeStopping else {
+            // Nothing from here on was heard, so this is the place to save.
+            offset = start
             stop()
             return
         }
-        if piece.count > Self.minimumPieceLimit {
-            pieceLimit = max(Self.minimumPieceLimit, min(pieceLimit, piece.count) / 2)
+        let remaining = piece.upperBound - start
+        if remaining > Self.minimumPieceLimit {
+            pieceLimit = max(Self.minimumPieceLimit, min(pieceLimit, remaining) / 2)
         }
         // Not a move the reader asked for, so the page does not turn back for it.
-        seek(to: piece.lowerBound, jumped: false)
+        seek(to: start, jumped: false)
     }
 
     /// Goes back to the start of the paragraph being read.
@@ -247,7 +255,7 @@ final class ReadAloudModel {
         guard isActive else { return }
         switch event {
         case .started(let request):
-            guard let sentence = queued[request.id] else { return }
+            guard let sentence = queued[request.id]?.range else { return }
             sentenceRange = sentence
             // Neural voices report no words, so a word marked by a tap would stay marked for the
             // whole sentence; the sentence band shows the place instead.
@@ -255,16 +263,17 @@ final class ReadAloudModel {
             stopFollowing()
             if request.voice?.isNeural == true {
                 wordRange = nil
+                usePace(for: request)
                 follow(sentence, from: start)
             }
             move(to: start)
         case .willSpeak(let id, let range):
-            guard let start = queued[id]?.lowerBound else { return }
+            guard let start = queued[id]?.range.lowerBound else { return }
             wordRange = (start + range.lowerBound)..<(start + range.upperBound)
             move(to: start + range.lowerBound)
         case .finished(let id):
             guard let piece = queued.removeValue(forKey: id) else { return }
-            learnPace(from: piece)
+            learnPace(from: piece.range)
             stopFollowing()
             wordRange = nil
             fillQueue()
@@ -274,7 +283,7 @@ final class ReadAloudModel {
             guard let piece = queued[id] else { return }
             stopFollowing()
             wordRange = nil
-            recover(from: piece)
+            recover(from: piece.range, at: piece.from)
         case .queueFinished:
             // Nothing left to read: the end of the book.
             if queued.isEmpty, waitingSentences.isEmpty, nextParagraph >= paragraphs.count {
@@ -329,6 +338,15 @@ final class ReadAloudModel {
         if place > offset {
             move(to: place)
         }
+    }
+
+    /// Starts the pace afresh when the voice or speed differs from the one it was learned
+    /// for, scaled by the speed (0.5 is normal), so a slower voice doesn't run ahead.
+    private func usePace(for request: SpeechRequest) {
+        let voice = (id: request.voice?.id, rate: request.rate)
+        guard paceVoice?.id != voice.id || paceVoice?.rate != voice.rate else { return }
+        paceVoice = voice
+        charactersPerSecond = Self.typicalCharactersPerSecond * Double(max(request.rate, 0.1) / 0.5)
     }
 
     /// Learns how fast the voice speaks from a piece it finished, so the estimate keeps up
