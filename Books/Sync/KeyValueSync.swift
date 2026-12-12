@@ -5,33 +5,44 @@ import Foundation
 protocol KeyValueSync: AnyObject {
     func allRecords() -> [String: Data]
     func set(_ data: Data, forKey key: String)
+    func remove(forKey key: String)
     /// Called when another device changed the store.
     var onExternalChange: (@MainActor () -> Void)? { get set }
+    /// Called when the store is over its size limit and stops taking changes.
+    var onQuotaExceeded: (@MainActor () -> Void)? { get set }
 }
 
 /// iCloud's key-value store. Small and automatic: right for a library list and reading
 /// positions, which are a few hundred bytes per book. Without an iCloud account it still
-/// works as local storage.
+/// works as local storage. It holds at most 1,024 keys and 1 MB, so old deletion records
+/// are pruned (see `LibraryStore`).
 @MainActor
 final class CloudKeyValueSync: KeyValueSync {
     private let store = NSUbiquitousKeyValueStore.default
-    private var observer: Task<Void, Never>?
+    private var observer: (any NSObjectProtocol)?
     var onExternalChange: (@MainActor () -> Void)?
+    var onQuotaExceeded: (@MainActor () -> Void)?
 
     init() {
-        observer = Task { [weak self] in
-            let changes = NotificationCenter.default.notifications(
-                named: NSUbiquitousKeyValueStore.didChangeExternallyNotification)
-            for await _ in changes {
+        // Registered before synchronizing, so no change or quota warning is missed.
+        observer = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: store, queue: .main
+        ) { [weak self] change in
+            let reason = change.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int
+            MainActor.assumeIsolated {
                 guard let self else { return }
-                self.onExternalChange?()
+                if reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
+                    self.onQuotaExceeded?()
+                } else {
+                    self.onExternalChange?()
+                }
             }
         }
         store.synchronize()
     }
 
     isolated deinit {
-        observer?.cancel()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
     func allRecords() -> [String: Data] {
@@ -41,6 +52,10 @@ final class CloudKeyValueSync: KeyValueSync {
     func set(_ data: Data, forKey key: String) {
         store.set(data, forKey: key)
     }
+
+    func remove(forKey key: String) {
+        store.removeObject(forKey: key)
+    }
 }
 
 /// A store that stays on this device. Tests share one between two libraries to act as
@@ -48,11 +63,27 @@ final class CloudKeyValueSync: KeyValueSync {
 @MainActor
 final class LocalKeyValueSync: KeyValueSync {
     private var records: [String: Data] = [:]
+    /// The most keys it holds, like iCloud's 1,024. A new key past it is refused and
+    /// reported as over quota. `nil` holds any number.
+    let capacity: Int?
     var onExternalChange: (@MainActor () -> Void)?
+    var onQuotaExceeded: (@MainActor () -> Void)?
+
+    init(capacity: Int? = nil) {
+        self.capacity = capacity
+    }
 
     func allRecords() -> [String: Data] { records }
 
     func set(_ data: Data, forKey key: String) {
+        if let capacity, records[key] == nil, records.count >= capacity {
+            onQuotaExceeded?()
+            return
+        }
         records[key] = data
+    }
+
+    func remove(forKey key: String) {
+        records[key] = nil
     }
 }

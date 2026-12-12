@@ -11,6 +11,18 @@ struct LibraryView: View {
 
     var body: some View {
         List(selection: $selection) {
+            if library.syncIsFull {
+                Section {
+                    Label {
+                        Text("Your library is too big to sync with iCloud. New changes stay on this device.")
+                            .textStyle(.caption, color: .secondary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.icloud")
+                            .foregroundStyle(theme.colors.feedback.danger.onSurface)
+                    }
+                    .accessibilityIdentifier("library.syncFull")
+                }
+            }
             ForEach(library.books) { book in
                 BookRow(book: book)
                     .tag(book.id)
