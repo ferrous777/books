@@ -34,13 +34,10 @@ jobs:
           python3 - "$P/Tests/BooksTests/LibraryTests.swift" <<'PY'
           import sys
           s = open("BooksTests/BooksTests.swift").read()
-          start = s.index("/// One simulated device")
-          end = s.index("struct", s.index("struct LibraryStoreTests") + 10)
-          # Keep everything from makeDevice through LibraryStoreTests.
-          rest = s[start:]
-          stop = rest.find("\n@MainActor\nstruct", rest.index("struct LibraryStoreTests"))
-          body = rest if stop == -1 else rest[:stop]
-          open(sys.argv[1], "w").write("import Foundation\nimport Testing\n@testable import Books\n\n" + body)
+          # From the test helpers (DownloadHook, EditionCatalog, makeDevice) through LibraryStoreTests.
+          start = s.index("@MainActor\nprivate final class DownloadHook")
+          end = s.index("@MainActor\nstruct ReaderModelTests")
+          open(sys.argv[1], "w").write("import Foundation\nimport Testing\n@testable import Books\n\n" + s[start:end])
           PY
           cd "$P"
           swift --version
