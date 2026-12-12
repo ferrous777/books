@@ -209,8 +209,8 @@ struct ReaderView: View {
         }
         readAloud.start(
             bookID: book.id, text: model.text, at: model.startOffset, title: book.title, author: book.author,
-            onMove: { [model] offset in
-                withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset) }
+            onMove: { [model] offset, jumped in
+                withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset, allowingBack: jumped) }
             },
             onStop: { [model] offset in model.moveCursor(to: offset) })
     }

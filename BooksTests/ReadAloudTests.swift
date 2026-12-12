@@ -8,11 +8,20 @@ import Testing
 @MainActor
 final class SilentEngine: SpeechEngine {
     private(set) var spoken: [SpeechEngineUtterance] = []
+    /// What was spoken to the end.
+    private(set) var finished: [String] = []
     private var handler: (@MainActor (SpeechEngineEvent) -> Void)?
     private(set) var isPaused = false
+    /// Fails anything longer, as a neural voice fails past its limit.
+    var failsLongerThan: Int?
 
     func speak(_ utterance: SpeechEngineUtterance, handler: @escaping @MainActor (SpeechEngineEvent) -> Void) {
         spoken.append(utterance)
+        if let limit = failsLongerThan, utterance.text.utf16.count > limit {
+            self.handler = nil
+            Task { @MainActor in handler(.failed) }
+            return
+        }
         self.handler = handler
         isPaused = false
         handler(.started)
@@ -39,8 +48,11 @@ final class SilentEngine: SpeechEngine {
         handler?(.willSpeak(range))
     }
 
+    var isSpeaking: Bool { handler != nil }
+
     func finish() {
         let handler = handler
+        if handler != nil, let last = spoken.last { finished.append(last.text) }
         self.handler = nil
         handler?(.finished)
     }
@@ -111,7 +123,7 @@ struct ReadAloudTests {
 
     @Test func wordsAreReportedInBookOffsets() async {
         var moves: [Int] = []
-        model.start(bookID: "emma", text: Self.text, at: 6, title: "Test", author: "", onMove: { moves.append($0) })
+        model.start(bookID: "emma", text: Self.text, at: 6, title: "Test", author: "", onMove: { offset, _ in moves.append(offset) })
         await settle()
 
         engine.reachWord(10..<14)
@@ -271,7 +283,7 @@ struct ReadAloudTests {
 
     @Test func jumpingToAWordReadsOnFromIt() async {
         var moves: [Int] = []
-        model.start(bookID: "fish", text: Self.fish, at: 0, title: "Test", author: "", onMove: { moves.append($0) })
+        model.start(bookID: "fish", text: Self.fish, at: 0, title: "Test", author: "", onMove: { offset, _ in moves.append(offset) })
         await settle()
 
         model.jump(to: 25..<30)
@@ -437,6 +449,252 @@ struct ReaderCursorTests {
 
         model.moveCursor(to: model.text.utf16.count)
         #expect(model.cursor == nil, "past the last word")
+        defaults.removePersistentDomain(forName: name)
+    }
+}
+
+/// A reading model on a silent engine, speaking with a neural voice when asked.
+@MainActor
+private func readAloudModel(engine: SilentEngine, system: SilentPlaybackSystem, neural: Bool = false) -> ReadAloudModel {
+    let name = "BooksTests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defaults.removePersistentDomain(forName: name)
+    let preferences = VoicePreferences(defaults: defaults)
+    let voice = KokoroVoice(id: "kokoro:af_test", fileName: "af_test", displayName: "Test", isMale: false, locale: .englishUS)
+    if neural {
+        preferences.setVoiceIdentifier(voice.id, for: "en")
+    }
+    let speaker = Speaker(
+        preferences: preferences,
+        catalog: VoiceCatalog(systemVoices: ReadAloudTests.NoVoices(), neuralVoices: [voice]),
+        systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
+    return ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker, system: system))
+}
+
+/// Long sentences, and a voice that cannot speak them whole.
+@MainActor
+struct LongSentenceTests {
+    /// From The Picture of Dorian Gray, as the reader shows it: the second paragraph opens
+    /// with a sentence of over 500 characters, which a neural voice cannot speak at once.
+    static let dorian = """
+        The studio was filled with the rich odour of roses, and when the light summer wind stirred amidst the trees of the garden, there came through the open door the heavy scent of the lilac, or the more delicate perfume of the pink-flowering thorn.
+
+        From the corner of the divan of Persian saddle-bags on which he was lying, smoking, as was his custom, innumerable cigarettes, Lord Henry Wotton could just catch the gleam of the honey-sweet and honey-coloured blossoms of a laburnum, whose tremulous branches seemed hardly able to bear the burden of a beauty so flamelike as theirs; and now and then the fantastic shadows of birds in flight flitted across the long tussore-silk curtains that were stretched in front of the huge window, producing a kind of momentary Japanese effect, and making him think of those pallid, jade-faced painters of Tokyo who, through the medium of an art that is of necessity immobile, seek to convey the sense of swiftness and motion. The sullen murmur of the bees shouldering their way through the long unmown grass, or circling with monotonous insistence round the dusty gilt horns of the straggling woodbine, seemed to make the stillness more oppressive. The dim roar of London was like the bourdon note of a distant organ.
+        """
+
+    static let longSentence = "From the corner of the divan of Persian saddle-bags on which he was lying, smoking, as was his custom, innumerable cigarettes, Lord Henry Wotton could just catch the gleam of the honey-sweet and honey-coloured blossoms of a laburnum, whose tremulous branches seemed hardly able to bear the burden of a beauty so flamelike as theirs; and now and then the fantastic shadows of birds in flight flitted across the long tussore-silk curtains that were stretched in front of the huge window, producing a kind of momentary Japanese effect, and making him think of those pallid, jade-faced painters of Tokyo who, through the medium of an art that is of necessity immobile, seek to convey the sense of swiftness and motion."
+
+    let engine = SilentEngine()
+    let system = SilentPlaybackSystem()
+
+    static func text(_ range: Range<Int>, in text: String = dorian) -> String {
+        (text as NSString).substring(with: NSRange(location: range.lowerBound, length: range.count))
+    }
+
+    /// Finishes whatever the engine is speaking until the reading ends.
+    func readToTheEnd(_ model: ReadAloudModel) async {
+        for _ in 0..<200 where model.isActive {
+            await settle()
+            if engine.isSpeaking { engine.finish() }
+        }
+        await settle()
+    }
+
+    @Test func theLongSentenceIsOneSentence() {
+        let paragraphs = ReadAloudModel.paragraphs(in: Self.dorian)
+        #expect(paragraphs.count == 2)
+        let sentences = ReadAloudModel.sentences(in: Self.dorian, range: paragraphs[1]).map { Self.text($0) }
+        #expect(sentences.first == Self.longSentence)
+        #expect(sentences.dropFirst().first?.hasPrefix("The sullen murmur") == true)
+        #expect(sentences.count == 3)
+    }
+
+    @Test func aLongSentenceIsSplitWhereAReaderWouldPause() throws {
+        let paragraph = ReadAloudModel.paragraphs(in: Self.dorian)[1]
+        let pieces = ReadAloudModel.pieces(in: Self.dorian, range: paragraph, limit: ReadAloudModel.defaultPieceLimit)
+            .map { Self.text($0) }
+        #expect(pieces.count > 3, "the long sentence is more than one piece")
+        #expect(pieces.allSatisfy { $0.utf16.count <= ReadAloudModel.defaultPieceLimit })
+        let sullen = try #require(pieces.firstIndex { $0.hasPrefix("The sullen murmur") })
+        #expect(pieces[..<sullen].joined(separator: " ") == Self.longSentence, "nothing is left out or repeated")
+        #expect(pieces[1].hasSuffix("theirs;"), "split after the semicolon")
+        #expect(pieces[..<sullen].dropLast().allSatisfy { $0.hasSuffix(";") || $0.hasSuffix(",") }, "\(pieces)")
+
+        // Short sentences are left alone.
+        let fish = ReadAloudModel.pieces(in: ReadAloudTests.fish, range: 0..<30, limit: 240)
+        #expect(fish == [0..<9, 10..<19, 21..<30])
+    }
+
+    @Test func withNoPauseALongSentenceSplitsBetweenWords() {
+        let text = String(repeating: "word ", count: 40) + "end."
+        let pieces = ReadAloudModel.pieces(in: text, range: 0..<text.utf16.count, limit: 50).map { Self.text($0, in: text) }
+        #expect(pieces.allSatisfy { $0.utf16.count <= 50 && !$0.hasPrefix(" ") && !$0.hasSuffix(" ") })
+        #expect(pieces.joined(separator: " ") == text)
+        let unbroken = String(repeating: "a", count: 120)
+        let cut = ReadAloudModel.pieces(in: unbroken, range: 0..<120, limit: 50)
+        #expect(cut == [0..<50, 50..<100, 100..<120], "a run with no spaces is cut at the limit")
+        let emoji = String(repeating: "👍", count: 40)
+        let pieces2 = ReadAloudModel.pieces(in: emoji, range: 0..<emoji.utf16.count, limit: 25).map { Self.text($0, in: emoji) }
+        #expect(pieces2.joined() == emoji, "a character is never cut in half")
+        #expect(pieces2.allSatisfy { !$0.unicodeScalars.contains { $0.value == 0xFFFD } })
+    }
+
+    @Test func readsEveryWordFromTheThornToTheEnd() async {
+        let model = readAloudModel(engine: engine, system: system)
+        let thorn = (Self.dorian as NSString).range(of: "The studio").location
+        model.start(bookID: "dorian", text: Self.dorian, at: thorn, title: "Dorian Gray", author: "Oscar Wilde")
+        await readToTheEnd(model)
+        let spoken = engine.finished.joined(separator: " ")
+        #expect(spoken == Self.dorian.replacingOccurrences(of: "\n\n", with: " "))
+    }
+
+    /// The bug: a neural voice failed the long sentence and reading skipped to the next one.
+    @Test func aVoiceThatFailsLongPiecesDoesNotSkipThem() async throws {
+        engine.failsLongerThan = 120
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "Oscar Wilde")
+        await readToTheEnd(model)
+
+        let spoken = engine.finished
+        #expect(engine.spoken.contains { $0.text.utf16.count > 120 }, "the voice did fail")
+        #expect(spoken.joined(separator: " ") == Self.dorian.replacingOccurrences(of: "\n\n", with: " "),
+                "every word is spoken once, in order")
+        let sullen = try #require(spoken.firstIndex { $0.hasPrefix("The sullen murmur") })
+        #expect(spoken[sullen - 1].hasSuffix("swiftness and motion."))
+        #expect(!model.isActive)
+    }
+
+    @Test func aVoiceThatFailsEverythingStopsInsteadOfRacingAhead() async {
+        engine.failsLongerThan = 0
+        var stoppedAt: Int?
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "Oscar Wilde",
+                    onStop: { stoppedAt = $0 })
+        await readToTheEnd(model)
+        #expect(!model.isActive)
+        #expect(stoppedAt == 0, "the place stays where the voice failed")
+        #expect(engine.spoken.count < 30)
+    }
+
+    @Test func aNeuralVoiceMovesThePlaceOnThroughALongSentence() async throws {
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        model.tickInterval = nil
+        var moves: [(Int, Bool)] = []
+        let start = (Self.dorian as NSString).range(of: "From the corner").location
+        model.start(bookID: "dorian", text: Self.dorian, at: start, title: "Dorian Gray", author: "",
+                    onMove: { moves.append(($0, $1)) })
+        await settle()
+        let piece = try #require(model.sentenceRange)
+        #expect(model.offset == start)
+
+        model.advance(by: 2)
+        let rate = ReadAloudModel.typicalCharactersPerSecond
+        #expect(model.offset == start + Int(2 * rate), "the place moves at the voice's pace")
+        #expect(moves.last?.1 == false, "an ordinary move, so the page only turns forward")
+        model.advance(by: 20)
+        #expect(model.offset == piece.upperBound - 1, "never past the piece being spoken")
+
+        engine.finish()
+        await settle()
+        #expect(model.sentenceRange?.lowerBound ?? 0 > piece.lowerBound)
+        #expect(model.charactersPerSecond != rate, "the pace is learned from the finished piece")
+    }
+
+    /// A retry reads on from where speaking began, not from the start of the piece.
+    @Test func aRetryAfterATapReadsOnlyFromTheTap() async throws {
+        engine.failsLongerThan = 120
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        let tap = (Self.dorian as NSString).range(of: "Lord Henry Wotton").location
+        model.start(bookID: "dorian", text: Self.dorian, at: tap, title: "Dorian Gray", author: "")
+        await readToTheEnd(model)
+        let rest = (Self.dorian as NSString).substring(from: tap).replacingOccurrences(of: "\n\n", with: " ")
+        #expect(engine.finished.joined(separator: " ") == rest, "nothing before the tap is read")
+    }
+
+    @Test func aVoiceThatFailsAfterATapSavesTheTap() async {
+        engine.failsLongerThan = 0
+        var stoppedAt: Int?
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        let tap = (Self.dorian as NSString).range(of: "Lord Henry Wotton").location
+        model.start(bookID: "dorian", text: Self.dorian, at: tap, title: "Dorian Gray", author: "",
+                    onStop: { stoppedAt = $0 })
+        await readToTheEnd(model)
+        #expect(stoppedAt == tap, "the place saved is where the voice failed, not the piece's start")
+    }
+
+    @Test func anotherSpeedStartsThePaceAfresh() async throws {
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        model.tickInterval = nil
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        model.advance(by: 8)
+        engine.finish()
+        await settle()
+        let learned = model.charactersPerSecond
+        #expect(learned != ReadAloudModel.typicalCharactersPerSecond, "learned from the first piece")
+
+        // Slowed down part-way: the pieces already queued keep the old speed and the
+        // learned pace; the first at the new speed starts from the typical pace for it.
+        model.speaker.preferences.speechRate = 0.25
+        for _ in 0..<2 {
+            engine.finish()
+            await settle()
+        }
+        #expect(model.charactersPerSecond == learned)
+        engine.finish()
+        await settle()
+        #expect(engine.spoken.last?.rate == 0.25)
+        #expect(model.charactersPerSecond == ReadAloudModel.typicalCharactersPerSecond * 0.5)
+        let start = model.offset
+        model.advance(by: 2)
+        #expect(model.offset == start + Int(2 * ReadAloudModel.typicalCharactersPerSecond * 0.5),
+                "a slower voice is not run ahead of")
+    }
+
+    @Test func aSystemVoiceIsFollowedByItsWordsAlone() async {
+        let model = readAloudModel(engine: engine, system: system)
+        model.tickInterval = nil
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        model.advance(by: 5)
+        #expect(model.offset == 0, "words come from the voice, not a guess")
+        model.stop()
+    }
+}
+
+@MainActor
+struct ReaderFollowDirectionTests {
+    @Test func readingOnlyTurnsForwardUnlessTheReaderGoesBack() async throws {
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        let library = LibraryStore(catalog: StubCatalog(), sync: LocalKeyValueSync(), defaults: defaults,
+                                   directory: URL.temporaryDirectory.appending(path: name))
+        let entry = StubCatalog().entries[0]
+        try await library.add(entry)
+        let model = ReaderModel(bookID: entry.id, library: library)
+        model.setLayout(style: PageStyle(fontSize: 18), pageSize: CGSize(width: 340, height: 620), pagesPerSpread: 1)
+        await model.load()
+        try #require(model.pages.count > 3)
+
+        // A sentence that runs onto the next page turns it when the voice gets there.
+        model.follow(offset: model.pages[1].lowerBound - 3)
+        #expect(model.spread == 0)
+        model.follow(offset: model.pages[1].lowerBound + 2)
+        #expect(model.spread == 1)
+
+        // The reader turned the page first: the voice reaching it takes no extra turn.
+        model.turn(by: 1)
+        #expect(model.spread == 2)
+        model.follow(offset: model.pages[1].lowerBound + 40)
+        #expect(model.spread == 2, "reading does not pull the page back")
+        model.follow(offset: model.pages[2].lowerBound + 1)
+        #expect(model.spread == 2, "nor turn again on reaching the page already showing")
+        model.follow(offset: model.pages[3].lowerBound)
+        #expect(model.spread == 3)
+
+        // Going back on purpose, as the lock screen's back button does, is followed.
+        model.follow(offset: model.pages[1].lowerBound, allowingBack: true)
+        #expect(model.spread == 1)
         defaults.removePersistentDomain(forName: name)
     }
 }

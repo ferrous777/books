@@ -39,8 +39,10 @@ final class ReadAloudModel {
     }
 
     let speaker: Speaker
-    /// Called as reading moves on, so the reader can follow.
-    @ObservationIgnored private var onMove: (@MainActor (Int) -> Void)?
+    /// Called as reading moves on, so the reader can follow. The flag is true when the
+    /// place was moved on purpose (a tap, or the lock screen's skip and back buttons), when
+    /// the page may need to go back as well as forward.
+    @ObservationIgnored private var onMove: (@MainActor (Int, Bool) -> Void)?
     /// Called once when reading stops, with the place to save.
     @ObservationIgnored private var onStop: (@MainActor (Int) -> Void)?
 
@@ -52,12 +54,37 @@ final class ReadAloudModel {
     @ObservationIgnored private var nextParagraph = 0
     /// Sentences of the paragraphs already opened that are still to be handed to the speaker.
     @ObservationIgnored private var waitingSentences: [Range<Int>] = []
-    /// The sentence each queued request speaks, as a range in the book.
-    @ObservationIgnored private var queued: [UUID: Range<Int>] = [:]
+    /// The piece each queued request speaks, as a range in the book, and where in the book
+    /// speaking it starts: later than the piece when reading began part-way through it.
+    @ObservationIgnored private var queued: [UUID: (range: Range<Int>, from: Int)] = [:]
     @ObservationIgnored private var listener: Task<Void, Never>?
+    /// The longest piece handed to the voice at once. Shrinks for the rest of a reading
+    /// when the voice cannot speak a piece, as a neural voice cannot past its limit.
+    @ObservationIgnored private var pieceLimit = ReadAloudModel.defaultPieceLimit
+    /// How often the voice has failed at each place, so a broken voice stops the reading
+    /// instead of racing through the book in silence.
+    @ObservationIgnored private var failures: [Int: Int] = [:]
+    /// The piece being spoken, for following a voice that reports no words.
+    @ObservationIgnored private var speaking: (range: Range<Int>, start: Int, elapsed: Double)?
+    @ObservationIgnored private var ticker: Task<Void, Never>?
+    /// How often the place is moved on through a piece when the voice reports no words.
+    /// `nil` leaves it to `advance(by:)`, for tests.
+    @ObservationIgnored var tickInterval: Duration? = .milliseconds(250)
+    /// Characters a neural voice speaks a second, learned from the pieces it finishes.
+    @ObservationIgnored private(set) var charactersPerSecond = ReadAloudModel.typicalCharactersPerSecond
+    /// The voice and speed the pace was learned for. Another voice or speed starts afresh.
+    @ObservationIgnored private var paceVoice: (id: String?, rate: Float)?
 
     /// How many sentences are queued ahead, so there is no gap between them.
     private static let lookahead = 2
+    /// Short enough for a neural voice, which takes about 510 sounds at once: roughly one
+    /// per letter in English, more in Japanese. A failure halves it.
+    static let defaultPieceLimit = 240
+    static let minimumPieceLimit = 40
+    /// Times one place may fail before the reading stops.
+    private static let failuresBeforeStopping = 3
+    /// A starting guess at a neural voice's pace, before it has finished a piece.
+    static let typicalCharactersPerSecond = 15.0
 
     init(speaker: Speaker, session: PlaybackSession) {
         self.speaker = speaker
@@ -67,13 +94,18 @@ final class ReadAloudModel {
     /// Starts reading from a place in the book. A reading already under way stops first
     /// and reports its place to whoever started it, not to these callbacks.
     /// - Parameters:
-    ///   - onMove: Called as reading moves on, so the reader can follow.
+    ///   - onMove: Called as reading moves on, so the reader can follow. The flag is true
+    ///     when the move was asked for, and the page may go back.
     ///   - onStop: Called once when this reading stops, with the place to save.
     func start(
         bookID: String, text: String, at offset: Int, language: String = "en", title: String, author: String,
-        onMove: (@MainActor (Int) -> Void)? = nil, onStop: (@MainActor (Int) -> Void)? = nil
+        onMove: (@MainActor (Int, Bool) -> Void)? = nil, onStop: (@MainActor (Int) -> Void)? = nil
     ) {
         stop()
+        pieceLimit = Self.defaultPieceLimit
+        failures = [:]
+        paceVoice = nil
+        charactersPerSecond = Self.typicalCharactersPerSecond
         self.onMove = onMove
         self.onStop = onStop
         self.bookID = bookID
@@ -125,6 +157,7 @@ final class ReadAloudModel {
         isActive = false
         listener?.cancel()
         listener = nil
+        stopFollowing()
         queued = [:]
         waitingSentences = []
         wordRange = nil
@@ -144,7 +177,7 @@ final class ReadAloudModel {
     /// sentences after it.
     private func queue(from offset: Int) {
         guard let index = paragraphs.firstIndex(where: { $0.upperBound > offset }) else { return }
-        waitingSentences = Self.sentences(in: text, range: paragraphs[index]).filter { $0.upperBound > offset }
+        waitingSentences = Self.pieces(in: text, range: paragraphs[index], limit: pieceLimit).filter { $0.upperBound > offset }
         nextParagraph = index + 1
         sentenceRange = waitingSentences.first
         fillQueue(from: offset)
@@ -157,7 +190,7 @@ final class ReadAloudModel {
         while isActive, queued.count < 1 + Self.lookahead {
             if waitingSentences.isEmpty {
                 guard nextParagraph < paragraphs.count else { return }
-                waitingSentences = Self.sentences(in: text, range: paragraphs[nextParagraph])
+                waitingSentences = Self.pieces(in: text, range: paragraphs[nextParagraph], limit: pieceLimit)
                 nextParagraph += 1
                 continue
             }
@@ -166,19 +199,39 @@ final class ReadAloudModel {
             let start = max((offset ?? range.lowerBound) - range.lowerBound, 0)
             offset = nil
             if let id = speaker.enqueue(sentence, language: language, startingAt: start) {
-                queued[id] = range
+                queued[id] = (range, range.lowerBound + start)
             }
         }
     }
 
     /// Drops what is queued and reads on from a place in the book.
-    private func seek(to offset: Int) {
+    /// - Parameter jumped: True when the reader asked for the move, so the page may go back.
+    private func seek(to offset: Int, jumped: Bool = true) {
         guard isActive, paragraphs.contains(where: { $0.upperBound > offset }) else { return }
         speaker.stop()
+        stopFollowing()
         queued = [:]
         wordRange = nil
-        move(to: offset)
+        move(to: offset, jumped: jumped)
         queue(from: offset)
+    }
+
+    /// The voice could not speak a piece. Rather than skip it, read it again in smaller
+    /// pieces from where speaking it began, and stop there if the voice keeps failing.
+    private func recover(from piece: Range<Int>, at start: Int) {
+        failures[start, default: 0] += 1
+        guard failures[start, default: 0] < Self.failuresBeforeStopping else {
+            // Nothing from here on was heard, so this is the place to save.
+            offset = start
+            stop()
+            return
+        }
+        let remaining = piece.upperBound - start
+        if remaining > Self.minimumPieceLimit {
+            pieceLimit = max(Self.minimumPieceLimit, min(pieceLimit, remaining) / 2)
+        }
+        // Not a move the reader asked for, so the page does not turn back for it.
+        seek(to: start, jumped: false)
     }
 
     /// Goes back to the start of the paragraph being read.
@@ -202,20 +255,35 @@ final class ReadAloudModel {
         guard isActive else { return }
         switch event {
         case .started(let request):
-            guard let sentence = queued[request.id] else { return }
+            guard let sentence = queued[request.id]?.range else { return }
             sentenceRange = sentence
             // Neural voices report no words, so a word marked by a tap would stay marked for the
             // whole sentence; the sentence band shows the place instead.
-            if request.voice?.isNeural == true { wordRange = nil }
-            move(to: sentence.lowerBound + request.startOffset)
+            let start = sentence.lowerBound + request.startOffset
+            stopFollowing()
+            if request.voice?.isNeural == true {
+                wordRange = nil
+                usePace(for: request)
+                follow(sentence, from: start)
+            }
+            move(to: start)
         case .willSpeak(let id, let range):
-            guard let start = queued[id]?.lowerBound else { return }
+            guard let start = queued[id]?.range.lowerBound else { return }
             wordRange = (start + range.lowerBound)..<(start + range.upperBound)
             move(to: start + range.lowerBound)
-        case .finished(let id), .cancelled(let id):
-            guard queued.removeValue(forKey: id) != nil else { return }
+        case .finished(let id):
+            guard let piece = queued.removeValue(forKey: id) else { return }
+            learnPace(from: piece.range)
+            stopFollowing()
             wordRange = nil
             fillQueue()
+        case .cancelled(let id):
+            // Whatever this model cancels it forgets first, so a piece still queued here
+            // is one the voice gave up on.
+            guard let piece = queued[id] else { return }
+            stopFollowing()
+            wordRange = nil
+            recover(from: piece.range, at: piece.from)
         case .queueFinished:
             // Nothing left to read: the end of the book.
             if queued.isEmpty, waitingSentences.isEmpty, nextParagraph >= paragraphs.count {
@@ -227,10 +295,67 @@ final class ReadAloudModel {
         }
     }
 
-    private func move(to newOffset: Int) {
+    private func move(to newOffset: Int, jumped: Bool = false) {
         offset = newOffset
-        onMove?(newOffset)
+        onMove?(newOffset, jumped)
         session.update(progress: progress)
+    }
+
+    // MARK: - Following a voice that reports no words
+
+    /// Moves the place on through a piece at the voice's pace, so a sentence that runs
+    /// onto the next page turns it when the voice gets there.
+    private func follow(_ piece: Range<Int>, from start: Int) {
+        speaking = (piece, start, 0)
+        guard let interval = tickInterval else { return }
+        let seconds = Double(interval.components.seconds) + Double(interval.components.attoseconds) / 1e18
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                // `isSpeaking` is false while paused, so a pause holds the place.
+                if self.speaker.isSpeaking {
+                    self.advance(by: seconds)
+                }
+            }
+        }
+    }
+
+    private func stopFollowing() {
+        ticker?.cancel()
+        ticker = nil
+        speaking = nil
+    }
+
+    /// Moves the place to where the voice should have got to after some more seconds of
+    /// speaking. Never past the piece, and never back.
+    func advance(by seconds: Double) {
+        guard isActive, var piece = speaking else { return }
+        piece.elapsed += seconds
+        speaking = piece
+        let estimate = piece.start + Int(piece.elapsed * charactersPerSecond)
+        let place = min(estimate, piece.range.upperBound - 1)
+        if place > offset {
+            move(to: place)
+        }
+    }
+
+    /// Starts the pace afresh when the voice or speed differs from the one it was learned
+    /// for, scaled by the speed (0.5 is normal), so a slower voice doesn't run ahead.
+    private func usePace(for request: SpeechRequest) {
+        let voice = (id: request.voice?.id, rate: request.rate)
+        guard paceVoice?.id != voice.id || paceVoice?.rate != voice.rate else { return }
+        paceVoice = voice
+        charactersPerSecond = Self.typicalCharactersPerSecond * Double(max(request.rate, 0.1) / 0.5)
+    }
+
+    /// Learns how fast the voice speaks from a piece it finished, so the estimate keeps up
+    /// with the voice and its speed setting.
+    private func learnPace(from finished: Range<Int>) {
+        guard let piece = speaking, piece.range == finished, piece.elapsed >= 1 else { return }
+        let measured = Double(piece.range.upperBound - piece.start) / piece.elapsed
+        guard measured.isFinite, measured > 2, measured < 60 else { return }
+        charactersPerSecond = charactersPerSecond * 0.6 + measured * 0.4
     }
 
     /// The UTF-16 range of each paragraph: runs of text separated by blank lines.
@@ -270,6 +395,72 @@ final class ReadAloudModel {
             }
         }
         return ranges.isEmpty ? [range] : joiningFalseBreaks(ranges, in: string)
+    }
+
+    /// The sentences of part of a text, with any sentence longer than the limit split into
+    /// pieces that are not.
+    static func pieces(in text: String, range: Range<Int>, limit: Int) -> [Range<Int>] {
+        let string = text as NSString
+        return sentences(in: text, range: range).flatMap { pieces(of: $0, in: string, limit: limit) }
+    }
+
+    /// Splits a long sentence where a reader would pause: after a semicolon, colon or dash,
+    /// else after a comma, else between words. Each piece leaves out the space after it.
+    static func pieces(of sentence: Range<Int>, in string: NSString, limit: Int) -> [Range<Int>] {
+        let limit = max(limit, 2)
+        var pieces: [Range<Int>] = []
+        var start = sentence.lowerBound
+        while sentence.upperBound - start > limit {
+            let end = breakPoint(in: string, from: start, limit: limit)
+            pieces.append(start..<end)
+            start = end
+            while start < sentence.upperBound, isSpace(string.character(at: start)) {
+                start += 1
+            }
+        }
+        if start < sentence.upperBound {
+            pieces.append(start..<sentence.upperBound)
+        }
+        return pieces
+    }
+
+    private static let clauseBreaks: Set<unichar> = Set(";:".utf16)
+    private static let dashes: Set<unichar> = Set("—–；：".utf16)
+    private static let commas: Set<unichar> = Set(",".utf16)
+    private static let wideCommas: Set<unichar> = Set("、，".utf16)
+
+    private static func isSpace(_ character: unichar) -> Bool {
+        Unicode.Scalar(character).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
+    }
+
+    /// Where a piece starting at `start` should end: the best pause within `limit`
+    /// characters that leaves the piece at least a third of the limit long.
+    private static func breakPoint(in string: NSString, from start: Int, limit: Int) -> Int {
+        let latest = start + limit
+        let earliest = start + max(limit / 3, 1)
+        func last(where isBreak: (Int) -> Bool) -> Int? {
+            var end = latest
+            while end > earliest {
+                if isBreak(end) { return end }
+                end -= 1
+            }
+            return nil
+        }
+        // `end` is where a piece would end: just after the character before it.
+        let followedBySpace = { (end: Int) in end < string.length && isSpace(string.character(at: end)) }
+        if let end = last(where: { clauseBreaks.contains(string.character(at: $0 - 1)) && followedBySpace($0) })
+            ?? last(where: { dashes.contains(string.character(at: $0 - 1)) }) {
+            return end
+        }
+        if let end = last(where: { commas.contains(string.character(at: $0 - 1)) && followedBySpace($0) })
+            ?? last(where: { wideCommas.contains(string.character(at: $0 - 1)) }) {
+            return end
+        }
+        if let end = last(where: { followedBySpace($0) && !isSpace(string.character(at: $0 - 1)) }) {
+            return end
+        }
+        let cut = string.rangeOfComposedCharacterSequence(at: latest).location
+        return cut > start ? cut : latest
     }
 
     /// Titles and abbreviations the sentence breaker takes for a sentence's end.

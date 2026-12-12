@@ -150,10 +150,14 @@ final class ReaderModel {
 
     /// Turns to the spread that holds a text offset, if it is not already showing.
     /// Used while reading aloud, where the exact place is saved when reading stops.
-    func follow(offset: Int) {
+    /// Reading only turns pages forward, so a page the reader has already turned to is not
+    /// turned again, and peeking ahead is not undone.
+    /// - Parameter allowingBack: True when the reader moved the place back themselves, as
+    ///   with the lock screen's back button.
+    func follow(offset: Int, allowingBack: Bool = false) {
         guard !pages.isEmpty else { return }
         let target = Paginator.pageIndex(containing: offset, in: pages) / max(pagesPerSpread, 1)
-        if target != spread {
+        if target > spread || (allowingBack && target < spread) {
             spread = target
         }
     }
