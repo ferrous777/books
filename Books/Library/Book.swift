@@ -36,6 +36,16 @@ struct CatalogEntry: Identifiable, Hashable, Sendable {
     let coverID: Int?
     /// Places to get the text, best first.
     let sources: [TextSource]
+    /// Every author, for narrowing a search by one of them.
+    var authors: [String] = []
+    var subjects: [String] = []
+    /// Three-letter MARC language codes, such as `eng`.
+    var languages: [String] = []
+    /// People who have the book on their Open Library reading log.
+    var readers: Int?
+    var averageRating: Double?
+    var ratingCount: Int?
+    var editionCount: Int?
 }
 
 /// A book in the library. This record is what syncs between devices; the text itself
