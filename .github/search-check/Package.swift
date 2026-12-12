@@ -6,7 +6,7 @@ import PackageDescription
 let package = Package(
     name: "SearchCheck",
     platforms: [.iOS(.v26)],
-    dependencies: [.package(url: "https://github.com/ferrous777/SwiftUIKit.git", from: "1.0.0")],
+    dependencies: [.package(url: "https://github.com/ferrous777/SwiftUIKit.git", branch: "master")],
     targets: [
         .target(name: "Books", dependencies: ["SwiftUIKit"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "BooksTests", dependencies: ["Books"], swiftSettings: [.swiftLanguageMode(.v6)])
