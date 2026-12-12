@@ -34,5 +34,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -version
-          xcodebuild test -scheme SearchCheck -destination 'platform=iOS Simulator,OS=latest,name=iPhone 17' \
+          xcodebuild -list -json > schemes.json
+          SCHEME=$(python3 -c 'import json;s=json.load(open("schemes.json"))["workspace"]["schemes"];print(next((x for x in s if x.endswith("-Package")),s[0]))')
+          echo "Scheme: $SCHEME"
+          xcodebuild test -scheme "$SCHEME" -destination 'platform=iOS Simulator,OS=latest,name=iPhone 17' \
             -skipMacroValidation ARCHS=arm64 2>&1 | tail -120
