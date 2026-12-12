@@ -49,9 +49,10 @@ final class LibraryStore {
            let saved = try? JSONDecoder().decode([String: Book].self, from: data) {
             records = saved
         }
-        mergeFromSync()
+        // Listen before the first merge, which may write and hit the store's limit.
         sync.onExternalChange = { [weak self] in self?.mergeFromSync() }
         sync.onQuotaExceeded = { [weak self] in self?.syncIsFull = true }
+        mergeFromSync()
     }
 
     func contains(_ entry: CatalogEntry) -> Bool {
@@ -153,7 +154,8 @@ final class LibraryStore {
     }
 
     /// Takes in records from other devices and sends up any this device has that are newer.
-    /// For each book the record changed most recently wins.
+    /// For each book the record changed most recently wins. Expired removals are pruned
+    /// before uploading, so a full store has room for this device's new books.
     func mergeFromSync() {
         let remote = sync.allRecords()
             .filter { $0.key.hasPrefix(Self.syncPrefix) }
@@ -172,12 +174,13 @@ final class LibraryStore {
             records[id] = theirs
             changed = true
         }
+        let pruned = pruneDeletions()
         for (id, ours) in records where (remoteByID[id]?.updatedAt ?? .distantPast) < ours.updatedAt {
             if let data = try? JSONEncoder().encode(ours) {
                 sync.set(data, forKey: Self.syncPrefix + id)
             }
         }
-        if pruneDeletions() || changed {
+        if pruned || changed {
             saveLocally()
         }
     }

@@ -19,17 +19,18 @@ protocol KeyValueSync: AnyObject {
 @MainActor
 final class CloudKeyValueSync: KeyValueSync {
     private let store = NSUbiquitousKeyValueStore.default
-    private var observer: Task<Void, Never>?
+    private var observer: (any NSObjectProtocol)?
     var onExternalChange: (@MainActor () -> Void)?
     var onQuotaExceeded: (@MainActor () -> Void)?
 
     init() {
-        observer = Task { [weak self] in
-            let changes = NotificationCenter.default.notifications(
-                named: NSUbiquitousKeyValueStore.didChangeExternallyNotification)
-            for await change in changes {
+        // Registered before synchronizing, so no change or quota warning is missed.
+        observer = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: store, queue: .main
+        ) { [weak self] change in
+            let reason = change.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int
+            MainActor.assumeIsolated {
                 guard let self else { return }
-                let reason = change.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int
                 if reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
                     self.onQuotaExceeded?()
                 } else {
@@ -41,7 +42,7 @@ final class CloudKeyValueSync: KeyValueSync {
     }
 
     isolated deinit {
-        observer?.cancel()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
     func allRecords() -> [String: Data] {
@@ -62,12 +63,23 @@ final class CloudKeyValueSync: KeyValueSync {
 @MainActor
 final class LocalKeyValueSync: KeyValueSync {
     private var records: [String: Data] = [:]
+    /// The most keys it holds, like iCloud's 1,024. A new key past it is refused and
+    /// reported as over quota. `nil` holds any number.
+    let capacity: Int?
     var onExternalChange: (@MainActor () -> Void)?
     var onQuotaExceeded: (@MainActor () -> Void)?
+
+    init(capacity: Int? = nil) {
+        self.capacity = capacity
+    }
 
     func allRecords() -> [String: Data] { records }
 
     func set(_ data: Data, forKey key: String) {
+        if let capacity, records[key] == nil, records.count >= capacity {
+            onQuotaExceeded?()
+            return
+        }
         records[key] = data
     }
 

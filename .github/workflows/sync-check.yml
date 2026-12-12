@@ -1,0 +1,44 @@
+name: sync-check
+
+# Temporary: compiles the library store and runs its tests as a Swift package. Removed before merging.
+on:
+  push:
+    branches: [sync/icloud-limits]
+
+jobs:
+  test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Assemble and test
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/SyncCheck"
+          mkdir -p "$P/Sources/Books" "$P/Tests/BooksTests"
+          cat > "$P/Package.swift" <<'SWIFT'
+          // swift-tools-version: 6.2
+          import PackageDescription
+          let package = Package(
+              name: "SyncCheck",
+              platforms: [.macOS(.v15)],
+              targets: [
+                  .target(name: "Books"),
+                  .testTarget(name: "BooksTests", dependencies: ["Books"])
+              ]
+          )
+          SWIFT
+          cp Books/Library/{Book,BookCatalog,BookText,LibraryStore}.swift Books/Sync/KeyValueSync.swift "$P/Sources/Books/"
+          python3 - "$P/Tests/BooksTests/LibraryTests.swift" <<'PY'
+          import sys
+          s = open("BooksTests/BooksTests.swift").read()
+          # From the test helpers (DownloadHook, EditionCatalog, makeDevice) through LibraryStoreTests.
+          start = s.index("@MainActor\nprivate final class DownloadHook")
+          end = s.index("@MainActor\nstruct ReaderModelTests")
+          open(sys.argv[1], "w").write("import Foundation\nimport Testing\n@testable import Books\n\n" + s[start:end])
+          PY
+          cd "$P"
+          swift --version
+          swift test 2>&1 | tail -60

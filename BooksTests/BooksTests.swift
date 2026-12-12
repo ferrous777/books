@@ -176,11 +176,12 @@ private struct EditionCatalog: BookCatalog {
 /// One simulated device: its own settings and files, sharing a sync store with others.
 @MainActor
 private func makeDevice(
-    sync: LocalKeyValueSync, catalog: any BookCatalog = StubCatalog(), clock: @escaping () -> Date = Date.init
+    sync: LocalKeyValueSync, catalog: any BookCatalog = StubCatalog(), clock: @escaping () -> Date = Date.init,
+    defaults given: UserDefaults? = nil
 ) -> LibraryStore {
     let name = "BooksTests-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: name)!
-    defaults.removePersistentDomain(forName: name)
+    let defaults = given ?? UserDefaults(suiteName: name)!
+    if given == nil { defaults.removePersistentDomain(forName: name) }
     return LibraryStore(
         catalog: catalog, sync: sync, defaults: defaults,
         directory: URL.temporaryDirectory.appending(path: name), now: clock)
@@ -219,6 +220,37 @@ struct SyncLimitTests {
         let tablet = makeDevice(sync: sync, clock: { date })
         #expect(tablet.records.isEmpty)
         #expect(sync.allRecords().isEmpty)
+    }
+
+    @Test func aFullStoreTakesANewBookOnceOldRemovalsArePruned() async throws {
+        let sync = LocalKeyValueSync(capacity: 1)
+        var date = Date(timeIntervalSince1970: 1_000_000_000)
+        let phone = makeDevice(sync: sync, clock: { date })
+        try await phone.add(entry)
+        phone.remove(try #require(phone.book(id: entry.id)))
+        try await phone.add(other)
+        #expect(phone.syncIsFull, "the removal record fills the store")
+        #expect(sync.allRecords()["book.\(other.id)"] == nil)
+
+        date += LibraryStore.deletionRetention + 60
+        phone.mergeFromSync()
+        #expect(sync.allRecords().keys.sorted() == ["book.\(other.id)"], "pruned, then uploaded, in one merge")
+    }
+
+    @Test func aFullStoreAtLaunchIsReported() async throws {
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        let first = makeDevice(sync: LocalKeyValueSync(), defaults: defaults)
+        try await first.add(entry)
+
+        // Next launch, with an iCloud store that is already full: the first merge's upload
+        // is refused, and the library must hear about it.
+        let full = LocalKeyValueSync(capacity: 0)
+        let relaunched = makeDevice(sync: full, defaults: defaults)
+        #expect(relaunched.book(id: entry.id) != nil)
+        #expect(relaunched.syncIsFull)
+        defaults.removePersistentDomain(forName: name)
     }
 
     @Test func aFullStoreIsReported() {
