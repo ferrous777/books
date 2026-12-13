@@ -135,6 +135,9 @@ struct CatalogQuery: Hashable, Sendable {
     var sort: CatalogSort = .relevance
     /// Starts at 1.
     var page = 1
+    /// Where a search over several catalogs has got to in each, from the page before.
+    /// `nil` for a first page, and for a catalog that pages by number alone.
+    var cursor: CatalogCursor?
     static let pageSize = 50
 
     var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -213,8 +216,31 @@ struct CatalogPage: Sendable {
     var entries: [CatalogEntry]
     /// How many works match the search in all, before downloadable text is checked.
     var total: Int
-    /// A catalog that could not be reached, when the results are from the others alone.
+    /// A catalog that could not be reached, when the results are from the others alone,
+    /// or when the page stops short of what that catalog was to give next.
     var missing: CatalogSource?
+    /// Whether another page may hold more. `nil` leaves it to the total and the page number.
+    var hasMore: Bool?
+    /// To ask for the next page with, where the catalog keeps its place this way.
+    var cursor: CatalogCursor?
+}
+
+/// How far a search over Open Library and Aozora Bunko has got in each. The two are
+/// merged a page at a time, so the next page starts where each was left, not at a page
+/// number of the whole.
+struct CatalogCursor: Hashable, Sendable {
+    /// The page of the web catalog being shown from, and how many of its books are shown.
+    var webPage = 1
+    var webShown = 0
+    var webTotal = 0
+    /// True once the web catalog has no more, or was unreachable when the search began.
+    var webDone = false
+    /// How many of Aozora Bunko's matches are shown.
+    var aozoraShown = 0
+    var aozoraTotal = 0
+    var aozoraDone = false
+
+    var hasMore: Bool { !webDone || !aozoraDone }
 }
 
 /// The catalogs the app searches.

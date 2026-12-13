@@ -98,7 +98,7 @@ actor AozoraCatalog {
     private var works: [AozoraWork]?
     /// What each work is matched on, in step with `works`.
     private var keys: [SearchKey] = []
-    private var loading: Task<[AozoraWork], any Error>?
+    private var loading: Task<Saved, any Error>?
 
     /// - Parameters:
     ///   - fetch: Downloads a file. Tests pass saved files.
@@ -122,10 +122,14 @@ actor AozoraCatalog {
     // MARK: - Search
 
     func search(_ query: CatalogQuery) async throws -> CatalogPage {
+        try await search(query, offset: (query.page - 1) * CatalogQuery.pageSize, limit: CatalogQuery.pageSize)
+    }
+
+    /// The matches from one place in the results on, for merging with another catalog's.
+    func search(_ query: CatalogQuery, offset: Int, limit: Int) async throws -> CatalogPage {
         let works = try await catalogue()
         let found = Self.matches(for: query, in: works, keys: keys)
-        let first = (query.page - 1) * CatalogQuery.pageSize
-        let page = found.dropFirst(max(first, 0)).prefix(CatalogQuery.pageSize)
+        let page = found.dropFirst(max(offset, 0)).prefix(limit)
         return CatalogPage(entries: page.map { works[$0].entry }, total: found.count)
     }
 
@@ -200,22 +204,43 @@ actor AozoraCatalog {
     /// The catalogue: from memory, else the saved copy while it is fresh, else a new
     /// download. When the download fails an old saved copy is better than nothing.
     func catalogue() async throws -> [AozoraWork] {
-        if let works { return works }
+        if let works, !isDueForRefresh { return works }
         // Searches that arrive while the catalogue is loading share the one load.
         let task = loading ?? Task { try await load() }
+        if loading == nil { lastAttempt = now() }
         loading = task
         do {
             let loaded = try await task.value
-            if works == nil {
-                works = loaded
-                keys = loaded.map(SearchKey.init)
-            }
             if loading == task { loading = nil }
-            return loaded
+            if works == nil || loaded.savedAt != savedAt {
+                works = loaded.works
+                keys = loaded.works.map(SearchKey.init)
+                savedAt = loaded.savedAt
+            }
+            return loaded.works
         } catch {
             if loading == task { loading = nil }
+            // A refresh that fails leaves the catalogue in hand in use.
+            if let works, !Self.isCancellation(error) { return works }
             throw error
         }
+    }
+
+    /// When the catalogue in memory was downloaded: earlier than it was loaded, when an
+    /// old saved copy had to do because a newer one could not be fetched.
+    private var savedAt: Date?
+    /// When a load was last started, so a failed refresh is not tried on every search.
+    private var lastAttempt: Date?
+    /// How long after a failed refresh the next is tried.
+    static let retryInterval: TimeInterval = 5 * 60
+
+    /// True when the catalogue in memory is past its time and a refresh has not just
+    /// been tried: an old copy used offline is replaced once the network is back,
+    /// without waiting for the next launch.
+    private var isDueForRefresh: Bool {
+        guard let savedAt, now().timeIntervalSince(savedAt) >= Self.refreshInterval else { return false }
+        guard let lastAttempt else { return true }
+        return now().timeIntervalSince(lastAttempt) >= Self.retryInterval
     }
 
     private var cacheURL: URL { directory.appending(path: "catalogue.json") }
@@ -225,10 +250,10 @@ actor AozoraCatalog {
         var works: [AozoraWork]
     }
 
-    private func load() async throws -> [AozoraWork] {
+    private func load() async throws -> Saved {
         let saved = (try? Data(contentsOf: cacheURL)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
         if let saved, now().timeIntervalSince(saved.savedAt) < Self.refreshInterval, !saved.works.isEmpty {
-            return saved.works
+            return saved
         }
         do {
             let archive = try await fetch(Self.catalogueURL)
@@ -237,16 +262,18 @@ actor AozoraCatalog {
             }
             let works = Self.works(fromCatalogue: file.data)
             guard !works.isEmpty else { throw AozoraError.catalogueUnavailable }
+            let fresh = Saved(savedAt: now(), works: works)
             // Saving is a convenience: without it the catalogue is downloaded again next launch.
-            if let data = try? JSONEncoder().encode(Saved(savedAt: now(), works: works)) {
+            if let data = try? JSONEncoder().encode(fresh) {
                 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try? data.write(to: cacheURL, options: .atomic)
             }
-            return works
+            return fresh
         } catch let error where Self.isCancellation(error) {
             throw error
         } catch {
-            if let saved, !saved.works.isEmpty { return saved.works }
+            // Kept with the time it was downloaded, so it is known to be old.
+            if let saved, !saved.works.isEmpty { return saved }
             throw AozoraError.catalogueUnavailable
         }
     }

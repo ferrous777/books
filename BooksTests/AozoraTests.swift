@@ -243,6 +243,45 @@ private actor Downloads {
     }
 }
 
+/// A clock a test moves by hand.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date: Date
+
+    init(_ date: Date) { self.date = date }
+
+    var now: Date { lock.withLock { date } }
+
+    func advance(by seconds: TimeInterval) {
+        lock.withLock { date = date.addingTimeInterval(seconds) }
+    }
+}
+
+/// A web catalog that can drop out and come back part-way through a list.
+final class FlakyCatalog: BookCatalog, @unchecked Sendable {
+    private let lock = NSLock()
+    private var catalog: StubCatalog
+    private(set) var pagesAsked: [Int] = []
+
+    init(_ catalog: StubCatalog) { self.catalog = catalog }
+
+    func failFromPage(_ page: Int?) {
+        lock.withLock { catalog.failingFromPage = page }
+    }
+
+    func search(_ query: CatalogQuery) async throws -> CatalogPage {
+        let catalog = lock.withLock {
+            pagesAsked.append(query.page)
+            return self.catalog
+        }
+        return try await catalog.search(query)
+    }
+
+    func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
+        try await lock.withLock { catalog }.text(from: sources)
+    }
+}
+
 /// The catalogue, from rows of Aozora Bunko's own file.
 struct AozoraCatalogTests {
     private let downloads = Downloads()
@@ -345,11 +384,35 @@ struct AozoraCatalogTests {
         _ = try await refreshed.search(CatalogQuery(text: "こころ"))
         #expect(await downloads.urls.count == 2, "a month on, a newer catalogue is fetched")
 
-        let muchLater = later.addingTimeInterval(AozoraCatalog.refreshInterval + 60)
+        let clock = TestClock(later.addingTimeInterval(AozoraCatalog.refreshInterval + 60))
         await downloads.setFails(true)
-        let offline = try await catalog(now: { muchLater })
+        let offline = try await catalog(now: { clock.now })
         #expect(try await offline.search(CatalogQuery(text: "こころ")).entries.map(\.title) == ["こころ"])
         #expect(await downloads.urls.count == 3, "it tried")
+
+        // Still offline a moment later: the old catalogue answers without another try.
+        clock.advance(by: 30)
+        #expect(try await offline.search(CatalogQuery(text: "夢十夜")).total == 1)
+        #expect(await downloads.urls.count == 3)
+
+        // The network is back. The same catalog, not relaunched, tries again once a few
+        // minutes have passed, and has the new catalogue from then on.
+        await downloads.setFails(false)
+        clock.advance(by: 30)
+        _ = try await offline.search(CatalogQuery(text: "こころ"))
+        #expect(await downloads.urls.count == 3, "not on every search")
+        clock.advance(by: AozoraCatalog.retryInterval)
+        #expect(try await offline.search(CatalogQuery(text: "こころ")).entries.map(\.title) == ["こころ"])
+        #expect(await downloads.urls.count == 4, "refreshed")
+        clock.advance(by: AozoraCatalog.retryInterval * 3)
+        _ = try await offline.search(CatalogQuery(text: "こころ"))
+        #expect(await downloads.urls.count == 4, "and fresh for another month")
+
+        // A refresh that fails keeps the catalogue in hand, and is tried again later.
+        clock.advance(by: AozoraCatalog.refreshInterval)
+        await downloads.setFails(true)
+        #expect(try await offline.search(CatalogQuery(text: "こころ")).total == 1)
+        #expect(await downloads.urls.count == 5)
     }
 
     @Test func saysSoWhenTheCatalogueCannotBeDownloaded() async throws {
@@ -451,6 +514,147 @@ struct LibraryCatalogTests {
         await downloads.setFails(true)
         let neither = try await self.catalog(web: offline)
         await #expect(throws: URLError.self) { try await neither.search(CatalogQuery(text: "こころ")) }
+    }
+
+    // MARK: Paging two catalogs as one
+
+    /// A catalogue of made-up works, for lists longer than the saved rows give: each is
+    /// the row of 蜘蛛の糸 with another number, title and year.
+    private func manyWorks(_ count: Int, year: (Int) -> Int) throws -> Data {
+        let csv = try #require(String(data: try Fixture.data("aozora_catalogue_sample", "csv"), encoding: .utf8))
+        let lines = csv.components(separatedBy: "\r\n")
+        let row = try #require(lines.first { $0.hasPrefix("\"000092\"") })
+        let rows = (0..<count).map { index in
+            row.replacingOccurrences(of: "\"000092\"", with: "\"9\(String(format: "%05d", index))\"")
+                .replacingOccurrences(of: "\"蜘蛛の糸\",\"くものいと\"", with: "\"物語\(String(format: "%03d", index))\",\"ものがたり\(String(format: "%03d", index))\"")
+                .replacingOccurrences(of: "1918（大正7）年7月", with: "\(year(index))年")
+        }
+        return Data(([lines[0]] + rows).joined(separator: "\r\n").utf8)
+    }
+
+    private func webBooks(_ count: Int, year: (Int) -> Int) -> StubCatalog {
+        var web = StubCatalog()
+        web.entries = (0..<count).map { index in
+            CatalogEntry(id: "OL\(index)W", title: "物語 web \(String(format: "%03d", index))", author: "A", year: year(index),
+                         coverID: nil, sources: [.gutenberg("\(index)")], languages: ["eng"])
+        }
+        return web
+    }
+
+    private func paged(web: any BookCatalog, aozora works: Data) async -> LibraryCatalog {
+        await downloads.setFile(Fixture.zip(named: "list.csv", holding: works), for: AozoraCatalog.catalogueURL)
+        let aozora = AozoraCatalog(
+            fetch: { [downloads] in try await downloads.fetch($0) },
+            directory: URL.temporaryDirectory.appending(path: "BooksTests-aozora-\(UUID().uuidString)"))
+        return LibraryCatalog(openLibrary: web, aozora: aozora)
+    }
+
+    /// Asks for page after page, as the search screen does, until there are no more.
+    private func allPages(_ catalog: LibraryCatalog, _ query: CatalogQuery, limit: Int = 20) async throws -> [CatalogPage] {
+        var pages: [CatalogPage] = []
+        var next = query
+        repeat {
+            let page = try await catalog.search(next)
+            pages.append(page)
+            next = query.withPage(pages.count + 1)
+            next.cursor = page.cursor
+        } while pages.last?.hasMore == true && pages.count < limit
+        return pages
+    }
+
+    @Test func thirtyFromEachFillAPageAndLeaveTenForTheNext() async throws {
+        let catalog = await paged(web: webBooks(30) { 1900 + $0 }, aozora: try manyWorks(30) { 1900 + $0 })
+        let pages = try await allPages(catalog, CatalogQuery(text: "物語"))
+        #expect(pages.map(\.entries.count) == [50, 10], "no page over its size, and no empty one after")
+        #expect(pages.map(\.hasMore) == [true, false])
+        #expect(pages.allSatisfy { $0.total == 60 && $0.missing == nil })
+        let ids = pages.flatMap(\.entries).map(\.id)
+        #expect(Set(ids).count == 60, "every book once")
+        // Typed in Japanese: Aozora's thirty, in its order, then the web's.
+        #expect(ids.prefix(30).allSatisfy { $0.hasPrefix("aozora-") })
+        #expect(ids.dropFirst(30) == (0..<30).map { "OL\($0)W" }[...])
+
+        // Typed otherwise, the web's come first.
+        var english = webBooks(30) { 1900 + $0 }
+        english.entries = english.entries.map { entry in
+            CatalogEntry(id: entry.id, title: "Monogatari \(entry.id)", author: "A", year: entry.year, coverID: nil, sources: entry.sources)
+        }
+        let other = await paged(web: english, aozora: try manyWorks(30) { 1900 + $0 })
+        let latin = try await allPages(other, CatalogQuery(text: "monogatari"))
+        #expect(latin.map(\.entries.count) == [50, 10])
+        #expect(latin[0].entries.prefix(30).allSatisfy { $0.id.hasPrefix("OL") })
+        #expect(latin[1].entries.allSatisfy { $0.id.hasPrefix("aozora-") })
+    }
+
+    @Test func sortedByDateTheTwoCatalogsInterleaveAcrossPages() async throws {
+        // The web's 70 books are of even years and Aozora's 40 of odd, over the same span.
+        let catalog = await paged(web: webBooks(70) { 1800 + $0 * 2 }, aozora: try manyWorks(40) { 1801 + $0 * 3 })
+        let pages = try await allPages(catalog, CatalogQuery(text: "物語", sort: .oldest))
+        #expect(pages.map(\.entries.count) == [50, 50, 10])
+        let entries = pages.flatMap(\.entries)
+        #expect(Set(entries.map(\.id)).count == 110)
+        let years = entries.compactMap(\.year)
+        #expect(years.count == 110)
+        #expect(years == years.sorted(), "oldest first across both catalogs and every page")
+        #expect(pages[0].entries.contains { $0.id.hasPrefix("aozora-") } && pages[0].entries.contains { $0.id.hasPrefix("OL") })
+        // A book of one catalog is never after a later book of the other.
+        let firstAfter1950 = try #require(entries.firstIndex { ($0.year ?? 0) >= 1900 })
+        #expect(entries[firstAfter1950...].allSatisfy { ($0.year ?? 0) >= 1900 })
+
+        let newest = try await allPages(catalog, CatalogQuery(text: "物語", sort: .newest)).flatMap(\.entries).compactMap(\.year)
+        #expect(newest == years.reversed())
+        let titles = try await allPages(catalog, CatalogQuery(text: "物語", sort: .title)).flatMap(\.entries)
+        #expect(Set(titles.map(\.id)).count == 110)
+    }
+
+    @Test func anOutagePartWayLosesNothingOnceItIsOver() async throws {
+        for sort in [CatalogSort.oldest, .relevance] {
+            let web = FlakyCatalog(webBooks(120) { 1800 + $0 })
+            let catalog = await paged(web: web, aozora: try manyWorks(10) { 1805 + $0 * 10 })
+            // An English search for relevance, so the web's books come first and Aozora's
+            // ten could all be shown while the web is away.
+            let query = CatalogQuery(text: sort == .relevance ? "web" : "物語", filters: sort == .relevance ? [AppliedFilter(filter: .language("fra"), isExcluded: true)] : [], sort: sort)
+            let first = try await catalog.search(query)
+            #expect(first.entries.count == 50 && first.hasMore == true && first.missing == nil)
+            var shown = first.entries
+
+            // The web catalog drops out before its second page.
+            web.failFromPage(2)
+            var next = query.withPage(2)
+            next.cursor = first.cursor
+            let during = try await catalog.search(next)
+            #expect(during.missing == .openLibrary, "the page says what it is waiting for")
+            #expect(during.hasMore == true, "and that there is more: \(sort)")
+            #expect(during.total == first.total, "the count of matches still includes the web's")
+            shown += during.entries
+            // Asked again while it is still out: nothing is repeated.
+            next.cursor = during.cursor
+            let again = try await catalog.search(next)
+            #expect(again.missing == .openLibrary && again.hasMore == true)
+            #expect(again.entries.isEmpty)
+
+            // It comes back, and the list carries on from where it stopped.
+            web.failFromPage(nil)
+            var cursor = again.cursor
+            var rounds = 0
+            while rounds < 10 {
+                var more = query.withPage(3 + rounds)
+                more.cursor = cursor
+                let page = try await catalog.search(more)
+                #expect(page.missing == nil)
+                shown += page.entries
+                cursor = page.cursor
+                rounds += 1
+                if page.hasMore != true { break }
+            }
+            let ids = shown.map(\.id)
+            #expect(ids.count == Set(ids).count, "no book twice: \(sort)")
+            #expect(Set(ids).count == (sort == .relevance ? 120 : 130), "no book missing: \(sort), \(ids.count)")
+            if sort == .oldest {
+                let years = shown.compactMap(\.year)
+                #expect(years == years.sorted(), "and still in order")
+            }
+        }
     }
 
     @Test func aJapaneseBookIsAddedWithItsFuriganaAndItsLanguage() async throws {

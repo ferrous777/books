@@ -29,25 +29,165 @@ struct LibraryCatalog: BookCatalog {
     var openLibrary: any BookCatalog = OpenLibraryCatalog()
     var aozora = AozoraCatalog()
 
-    /// Searches both. When one cannot be reached, the other's results are shown with a
-    /// note saying which is missing; the search fails only when neither answers.
+    /// Searches both and merges their results a page at a time, keeping each catalog's
+    /// own place, so no page is short or empty while either has more.
+    ///
+    /// Sorted by date or title, the two are interleaved in that order. Otherwise the
+    /// order is each catalog's own ranking, which cannot be compared: Aozora Bunko's
+    /// matches come first for a search in Japanese, and the web's first for any other.
+    ///
+    /// When one catalog cannot be reached as the search begins, the other's results are
+    /// shown with a note saying which is missing; the search fails only when neither
+    /// answers. When one fails later, the page stops before the books it was to give and
+    /// says so; asking for the page again carries on from the same place.
     func search(_ query: CatalogQuery) async throws -> CatalogPage {
-        async let webAnswer = Self.result { try await openLibrary.search(query) }
-        async let aozoraAnswer = Self.result { try await aozora.search(query) }
-        let (web, japanese) = await (webAnswer, aozoraAnswer)
-        try Task.checkCancellation()
+        let isFirst = query.cursor == nil
+        var cursor = query.cursor ?? CatalogCursor()
+        var web = Stream()
+        var japanese = Stream()
+        var entries: [CatalogEntry] = []
+        var missing: CatalogSource?
+        var failure: (any Error)?
+        let sort = query.effectiveSort
+        let interleaves = sort == .oldest || sort == .newest || sort == .title
+        let japaneseFirst = query.prefersJapanese
 
-        switch (web, japanese) {
-        case (.success(let web), .success(let japanese)):
-            let first = query.prefersJapanese ? japanese : web
-            let second = query.prefersJapanese ? web : japanese
-            return CatalogPage(entries: first.entries + second.entries, total: web.total + japanese.total)
-        case (.success(let web), .failure):
-            return CatalogPage(entries: web.entries, total: web.total, missing: .aozora)
-        case (.failure, .success(let japanese)):
-            return CatalogPage(entries: japanese.entries, total: japanese.total, missing: .openLibrary)
-        case (.failure(let error), .failure):
-            throw error
+        func loadWeb() async throws {
+            if web.isLoaded {
+                // The page in hand is used up.
+                guard cursor.webPage * CatalogQuery.pageSize < cursor.webTotal else {
+                    cursor.webDone = true
+                    return
+                }
+                cursor.webPage += 1
+                cursor.webShown = 0
+            }
+            var paged = query.withPage(cursor.webPage)
+            paged.cursor = nil
+            let page = try await openLibrary.search(paged)
+            cursor.webTotal = page.total
+            web.entries = Array(page.entries.dropFirst(cursor.webShown))
+            web.isLoaded = true
+            if page.entries.isEmpty, cursor.webPage * CatalogQuery.pageSize >= page.total { cursor.webDone = true }
+        }
+        func loadJapanese() async throws {
+            let page = try await aozora.search(query, offset: cursor.aozoraShown, limit: CatalogQuery.pageSize)
+            cursor.aozoraTotal = page.total
+            japanese.entries = page.entries
+            japanese.isLoaded = true
+            if page.entries.isEmpty { cursor.aozoraDone = true }
+        }
+        /// Fills a catalog's results in hand when they have run out. False when it could
+        /// not be reached.
+        func fill(_ source: CatalogSource) async throws -> Bool {
+            do {
+                switch source {
+                case .openLibrary:
+                    while web.entries.isEmpty, !cursor.webDone { try await loadWeb() }
+                case .aozora:
+                    while japanese.entries.isEmpty, !cursor.aozoraDone { try await loadJapanese() }
+                }
+                return true
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                failure = failure ?? error
+                missing = source
+                return false
+            }
+        }
+        if isFirst {
+            // Both are asked at once, and a catalog that cannot be reached is left out.
+            async let webStart = Self.result { try await openLibrary.search(query.withPage(1)) }
+            async let japaneseStart = Self.result { try await aozora.search(query, offset: 0, limit: CatalogQuery.pageSize) }
+            let (webAnswer, japaneseAnswer) = await (webStart, japaneseStart)
+            try Task.checkCancellation()
+            switch webAnswer {
+            case .success(let page):
+                cursor.webTotal = page.total
+                web = Stream(entries: page.entries, isLoaded: true)
+                if page.entries.isEmpty, CatalogQuery.pageSize >= page.total { cursor.webDone = true }
+            case .failure(let error):
+                failure = error
+                missing = .openLibrary
+                cursor.webDone = true
+            }
+            switch japaneseAnswer {
+            case .success(let page):
+                cursor.aozoraTotal = page.total
+                japanese = Stream(entries: page.entries, isLoaded: true)
+                if page.entries.isEmpty { cursor.aozoraDone = true }
+            case .failure(let error):
+                if let failure { throw failure }
+                failure = error
+                missing = .aozora
+                cursor.aozoraDone = true
+            }
+        }
+
+        fillPage: while entries.count < CatalogQuery.pageSize, cursor.hasMore {
+            // Which catalogs the next book may come from: both when interleaving, else
+            // the preferred one until it has no more.
+            let preferred: CatalogSource = japaneseFirst ? .aozora : .openLibrary
+            let other: CatalogSource = japaneseFirst ? .openLibrary : .aozora
+            func isDone(_ source: CatalogSource) -> Bool { source == .aozora ? cursor.aozoraDone : cursor.webDone }
+            var needed = interleaves ? [preferred, other] : [isDone(preferred) ? other : preferred]
+            needed.removeAll(where: isDone)
+            for source in needed where !(try await fill(source)) { break fillPage }
+
+            // A catalog with nothing in hand after filling has no more.
+            func head(_ source: CatalogSource) -> CatalogEntry? {
+                isDone(source) ? nil : (source == .aozora ? japanese.entries.first : web.entries.first)
+            }
+            let source: CatalogSource
+            switch (head(preferred), head(other)) {
+            case (nil, nil):
+                continue
+            case (.some, nil):
+                source = preferred
+            case (nil, .some):
+                // Not interleaving, the other catalog's turn comes when the loop next asks for it.
+                guard interleaves || isDone(preferred) else { continue }
+                source = other
+            case (.some(let first), .some(let second)):
+                source = interleaves && Self.precedes(second, first, sort: sort) ? other : preferred
+            }
+            switch source {
+            case .aozora:
+                entries.append(japanese.entries.removeFirst())
+                cursor.aozoraShown += 1
+            case .openLibrary:
+                entries.append(web.entries.removeFirst())
+                cursor.webShown += 1
+            }
+        }
+
+        // Known to be at its end without asking again.
+        if missing != .openLibrary, web.isLoaded, web.entries.isEmpty, cursor.webPage * CatalogQuery.pageSize >= cursor.webTotal {
+            cursor.webDone = true
+        }
+        if missing != .aozora, japanese.isLoaded, cursor.aozoraShown >= cursor.aozoraTotal {
+            cursor.aozoraDone = true
+        }
+        return CatalogPage(
+            entries: entries, total: cursor.webTotal + cursor.aozoraTotal, missing: missing,
+            hasMore: cursor.hasMore, cursor: cursor)
+    }
+
+    /// A catalog's results in hand, not yet shown.
+    private struct Stream {
+        var entries: [CatalogEntry] = []
+        var isLoaded = false
+    }
+
+    /// True when a book comes strictly before another in a sort that both catalogs can
+    /// be put in. Books with no year come last.
+    static func precedes(_ first: CatalogEntry, _ second: CatalogEntry, sort: CatalogSort) -> Bool {
+        switch sort {
+        case .oldest: (first.year ?? .max) < (second.year ?? .max)
+        case .newest: (first.year ?? .min) > (second.year ?? .min)
+        case .title: first.title.localizedStandardCompare(second.title) == .orderedAscending
+        default: false
         }
     }
 
@@ -184,16 +324,34 @@ struct StubCatalog: BookCatalog {
     var ruby: [RubySpan] = []
     var failsDownloads = false
     var failsSearches = false
+    /// Fails searches for this page and those after it, as when the network drops
+    /// part-way through a list.
+    var failingFromPage: Int?
 
     func search(_ query: CatalogQuery) async throws -> CatalogPage {
         guard !failsSearches else { throw URLError(.notConnectedToInternet) }
         let text = query.trimmedText
-        let found = entries.filter { entry in
+        var found = entries.filter { entry in
             (text.isEmpty || entry.title.localizedCaseInsensitiveContains(text)
                 || entry.author.localizedCaseInsensitiveContains(text))
                 && query.filters.allSatisfy { $0.isExcluded != Self.matches(entry, $0.filter) }
         }
-        return CatalogPage(entries: found, total: found.count)
+        switch query.effectiveSort {
+        case .oldest, .newest, .title:
+            // Stable, so books that tie keep their order.
+            let sort = query.effectiveSort
+            found = found.enumerated().sorted { a, b in
+                if LibraryCatalog.precedes(a.element, b.element, sort: sort) { return true }
+                if LibraryCatalog.precedes(b.element, a.element, sort: sort) { return false }
+                return a.offset < b.offset
+            }.map(\.element)
+        default:
+            break
+        }
+        // A page at a time, as the web catalog answers.
+        if let failingFromPage, query.page >= failingFromPage { throw URLError(.notConnectedToInternet) }
+        let page = found.dropFirst((query.page - 1) * CatalogQuery.pageSize).prefix(CatalogQuery.pageSize)
+        return CatalogPage(entries: Array(page), total: found.count)
     }
 
     static func matches(_ entry: CatalogEntry, _ filter: CatalogFilter) -> Bool {

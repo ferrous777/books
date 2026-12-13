@@ -23,6 +23,12 @@ struct SearchView: View {
     @State private var failedDownloads: Set<String> = []
     /// A catalog that could not be reached for the results showing.
     @State private var missingSource: CatalogSource?
+    /// True when the catalog went missing while more results were being loaded: trying
+    /// again then carries on from where the list stopped.
+    @State private var stoppedLoadingMore = false
+    /// Whether the catalog has more to show, and where it has got to.
+    @State private var hasMore = false
+    @State private var cursor: CatalogCursor?
     @FocusState private var isQueryFocused: Bool
     @AppStorage("search.sort") private var savedSort = CatalogSort.relevance.rawValue
 
@@ -73,7 +79,7 @@ struct SearchView: View {
                         ForEach(results) { entry in
                             row(for: entry)
                         }
-                        if query.hasMore(total: total) {
+                        if hasMore {
                             moreButton
                         }
                     } header: {
@@ -272,8 +278,14 @@ struct SearchView: View {
                 Image(systemName: "wifi.exclamationmark")
                     .foregroundStyle(theme.colors.feedback.danger.onSurface)
             }
-            Button("Try again") { run(query.withPage(1)) }
-                .accessibilityLabel(source == .aozora ? "Try loading Aozora Bunko again" : "Try Open Library again")
+            Button("Try again") {
+                if stoppedLoadingMore {
+                    Task { await loadMore() }
+                } else {
+                    run(query.withPage(1))
+                }
+            }
+            .accessibilityLabel(source == .aozora ? "Try loading Aozora Bunko again" : "Try Open Library again")
         }
         .accessibilityIdentifier("search.missingSource")
     }
@@ -374,7 +386,12 @@ struct SearchView: View {
 
     /// Searches for `newQuery` and shows its first page; earlier searches still running are ignored.
     private func run(_ newQuery: CatalogQuery) {
+        var newQuery = newQuery
+        newQuery.cursor = nil
         query = newQuery
+        stoppedLoadingMore = false
+        cursor = nil
+        hasMore = false
         guard newQuery.isRunnable else {
             latestSearch += 1
             results = []
@@ -394,6 +411,8 @@ struct SearchView: View {
                 results = page.entries
                 total = page.total
                 missingSource = page.missing
+                cursor = page.cursor
+                hasMore = page.hasMore ?? newQuery.hasMore(total: page.total)
                 phase = .done
             } catch {
                 guard search == latestSearch else { return }
@@ -410,11 +429,21 @@ struct SearchView: View {
         isLoadingMore = true
         defer { isLoadingMore = false }
         let search = latestSearch
-        let next = query.withPage(query.page + 1)
+        var next = query.withPage(query.page + 1)
+        next.cursor = cursor
         guard let page = try? await catalog.search(next), search == latestSearch else { return }
         let known = Set(results.map(\.id))
         results += page.entries.filter { !known.contains($0.id) }
         total = page.total
+        cursor = page.cursor
+        hasMore = page.hasMore ?? next.hasMore(total: page.total)
+        if stoppedLoadingMore || page.missing != nil {
+            // A catalog that dropped out part-way is waited for: the list stops before
+            // its books and carries on from there when asked again.
+            missingSource = page.missing
+            stoppedLoadingMore = page.missing != nil
+        }
+        next.cursor = nil
         query = next
     }
 }
