@@ -1,0 +1,562 @@
+import AIKit
+import AIKitLanguage
+import Foundation
+import FoundationModels
+import Observation
+import SpeechKit
+import Testing
+@testable import Books
+
+/// Lets queued speech events and finished tasks reach the model.
+@MainActor
+private func settle() async {
+    for _ in 0..<50 { await Task.yield() }
+}
+
+/// A folder of its own for each test's saved explanations.
+private func temporaryFolder() -> URL {
+    URL.temporaryDirectory.appending(path: "BooksTests-lessons-\(UUID().uuidString)")
+}
+
+private func substring(_ text: String, _ range: Range<Int>?) -> String? {
+    range.map { (text as NSString).substring(with: NSRange(location: $0.lowerBound, length: $0.count)) }
+}
+
+private let sampleLesson = SentenceLesson(
+    translation: "Everyone agrees a rich unmarried man must be looking for a wife.",
+    words: [WordNote(surface: "want", dictionaryForm: "want", reading: "", meaning: "need", partOfSpeech: "noun", conjugation: "An older sense.")],
+    characters: [],
+    grammar: [GrammarNote(pattern: "that-clause", explanation: "The clause after the comma says what the truth is.")])
+
+@MainActor
+struct StudyTextTests {
+    static let text = "It was the best of times. It was the worst of times.\n\nMr. Darcy bowed. “Stop!” he cried.\n\nThe end."
+    let study = StudyText(StudyTextTests.text)
+
+    private func sentence(_ range: Range<Int>?) -> String? { substring(Self.text, range) }
+
+    @Test func findsTheSentenceThatHoldsAnOffset() {
+        #expect(sentence(study.sentence(at: 0)) == "It was the best of times.")
+        #expect(sentence(study.sentence(at: 10)) == "It was the best of times.")
+        #expect(sentence(study.sentence(at: 30)) == "It was the worst of times.")
+        #expect(sentence(study.sentence(at: 25)) == "It was the worst of times.", "the gap after a sentence belongs to the next")
+        #expect(sentence(study.sentence(at: 52)) == "Mr. Darcy bowed.", "the gap after a paragraph belongs to the next")
+        #expect(study.sentence(at: Self.text.utf16.count) == nil)
+        #expect(study.sentence(at: 9999) == nil)
+        #expect(StudyText("").sentence(at: 0) == nil)
+    }
+
+    @Test func stepsForwardAcrossParagraphsToTheEnd() throws {
+        var sentences: [String] = []
+        var current = study.sentence(at: 0)
+        while let range = current {
+            sentences.append(try #require(sentence(range)))
+            current = study.sentence(after: range)
+        }
+        #expect(sentences == [
+            "It was the best of times.", "It was the worst of times.",
+            "Mr. Darcy bowed.", "“Stop!” he cried.", "The end.",
+        ])
+    }
+
+    @Test func stepsBackAcrossParagraphsToTheStart() throws {
+        let length = Self.text.utf16.count
+        var sentences: [String] = []
+        var current = study.sentence(before: length..<length)
+        while let range = current {
+            sentences.append(try #require(sentence(range)))
+            current = study.sentence(before: range)
+        }
+        #expect(sentences == [
+            "The end.", "“Stop!” he cried.", "Mr. Darcy bowed.",
+            "It was the worst of times.", "It was the best of times.",
+        ])
+    }
+
+    @Test func givesTheTextAroundASentenceAsContext() throws {
+        let second = try #require(study.sentence(at: 30))
+        #expect(study.context(for: second)
+            == "It was the best of times. [It was the worst of times.] Mr. Darcy bowed. “Stop!” he cried. The end.")
+        let only = StudyText("Alone.")
+        #expect(only.context(for: 0..<6) == nil)
+
+        let long = String(repeating: "Filler words here. ", count: 60) + "Here it is. "
+            + String(repeating: "More follows after. ", count: 60)
+        let studied = StudyText(long)
+        let range = try #require(studied.sentence(at: (long as NSString).range(of: "Here").location))
+        let context = try #require(studied.context(for: range))
+        #expect(context.contains("here. [Here it is.] More"))
+        #expect(context.utf16.count <= range.count + 2 * StudyText.contextLength + 4)
+    }
+}
+
+struct LessonStoreTests {
+    let folder = temporaryFolder()
+    static let sentence = "It is a truth universally acknowledged."
+
+    @Test func aSavedExplanationIsThereAfterARelaunch() throws {
+        let saved = try LessonStore(directory: folder).save(sampleLesson, bookID: "OL1W", sentence: Self.sentence, language: .english)
+        // A new store on the same folder is what the next launch has.
+        let later = LessonStore(directory: folder).lesson(bookID: "OL1W", sentence: Self.sentence, language: .english)
+        #expect(later == saved)
+        #expect(later?.lesson == sampleLesson)
+        #expect(later?.sentence == Self.sentence)
+        #expect(later?.language == "en")
+        #expect(later?.rejected.isEmpty == true)
+    }
+
+    @Test func explanationsAreKeptForEachBookAndSentence() throws {
+        let store = LessonStore(directory: folder)
+        try store.save(sampleLesson, bookID: "OL1W", sentence: Self.sentence, language: .english)
+        #expect(store.lesson(bookID: "OL2W", sentence: Self.sentence, language: .english) == nil)
+        #expect(store.lesson(bookID: "OL1W", sentence: "Another sentence.", language: .english) == nil)
+        #expect(store.lesson(bookID: "OL1W", sentence: Self.sentence, language: .japanese) == nil)
+        #expect(store.lesson(bookID: "OL1W", sentence: Self.sentence, language: .english) != nil)
+    }
+
+    @Test func spacingDoesNotChangeWhichSentenceItIs() throws {
+        let store = LessonStore(directory: folder)
+        try store.save(sampleLesson, bookID: "OL1W", sentence: "It is a truth\nuniversally  acknowledged.", language: .english)
+        #expect(store.lesson(bookID: "OL1W", sentence: Self.sentence, language: .english)?.lesson == sampleLesson)
+        #expect(LessonStore.key(sentence: "It is.", language: .english) != LessonStore.key(sentence: "It is!", language: .english))
+    }
+
+    @Test func aTurnedDownExplanationIsKeptWithTheReadersNote() throws {
+        let date = Date(timeIntervalSince1970: 1_000)
+        let store = LessonStore(directory: folder, now: { date })
+        var better = sampleLesson
+        better.translation = "A rich single man is assumed to need a wife."
+        try store.save(sampleLesson, bookID: "OL1W", sentence: Self.sentence, language: .english)
+        try store.save(better, bookID: "OL1W", sentence: Self.sentence, language: .english, rejectionNote: "Too wordy")
+
+        let saved = try #require(store.lesson(bookID: "OL1W", sentence: Self.sentence, language: .english))
+        #expect(saved.lesson == better)
+        #expect(saved.rejected == [RejectedLesson(lesson: sampleLesson, note: "Too wordy", rejectedAt: date)])
+
+        // Saving again without turning anything down keeps the history as it is.
+        try store.save(sampleLesson, bookID: "OL1W", sentence: Self.sentence, language: .english)
+        #expect(store.lesson(bookID: "OL1W", sentence: Self.sentence, language: .english)?.rejected.count == 1)
+    }
+
+    @Test func bookIDsMakeSafeFolderNames() {
+        #expect(LessonStore.folderName(bookID: "OL66554W") == "OL66554W")
+        #expect(LessonStore.folderName(bookID: "../escape") != "../escape")
+        #expect(!LessonStore.folderName(bookID: "a/b").contains("/"))
+        #expect(!LessonStore.folderName(bookID: "").isEmpty)
+    }
+}
+
+/// Study mode's own behaviour, with a silent voice. These tests never ask the model for
+/// anything: Apple Intelligence is reported as turned off, which is one of the states study
+/// mode has to handle, and explanations come from the store, as saved ones do.
+@MainActor
+struct StudyModelTests {
+    static let text = StudyTextTests.text
+    static let bookID = "OL1W"
+
+    let engine = SilentEngine()
+    let speaker: Speaker
+    let store = LessonStore(directory: temporaryFolder())
+    let model: StudyModel
+
+    init() {
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        speaker = Speaker(
+            preferences: VoicePreferences(defaults: defaults),
+            catalog: VoiceCatalog(systemVoices: ReadAloudTests.NoVoices(), neuralVoices: []),
+            systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
+        model = StudyModel(bookID: Self.bookID, speaker: speaker, store: store, teacher: Self.teacherWithIntelligenceOff)
+    }
+
+    /// AIKit's real teacher, on a device where Apple Intelligence is turned off.
+    static func teacherWithIntelligenceOff(_ language: TextLanguage) -> SentenceTeacher {
+        SentenceTeacher(language: language, client: AIClient(cache: nil, availability: { .unavailable(.notEnabled) }))
+    }
+
+    @Test func opensAtTheSentenceHoldingTheCursorAndReadsItAloud() async {
+        #expect(!model.isLoaded)
+        #expect(model.offset == 0)
+        model.load(text: Self.text, at: 33)
+        await settle()
+
+        #expect(model.isLoaded)
+        #expect(model.language == .english)
+        #expect(model.sentenceText == "It was the worst of times.")
+        #expect(model.sentence == 26..<52)
+        #expect(engine.spoken.map(\.text) == ["It was the worst of times."])
+        #expect(engine.spoken.first?.language == "en")
+        #expect(model.isSpeaking)
+        #expect(!model.hasHeard)
+        #expect(model.canGoBack)
+        #expect(!model.isAtEnd)
+        #expect(model.offset == 26)
+    }
+
+    @Test func theExplanationWaitsForTheReadingAndThenForTheReader() async throws {
+        try store.save(sampleLesson, bookID: Self.bookID, sentence: "It was the best of times.", language: .english)
+        model.load(text: Self.text, at: 0)
+        await settle()
+        #expect(model.explanation == .ready(sampleLesson))
+        #expect(!model.hasHeard, "held back while the sentence is read")
+
+        engine.finish()
+        await settle()
+        #expect(model.hasHeard)
+        #expect(!model.isSpeaking)
+        // It does not move on by itself.
+        #expect(model.sentenceText == "It was the best of times.")
+        #expect(engine.spoken.count == 1)
+
+        model.next()
+        await settle()
+        #expect(model.sentenceText == "It was the worst of times.")
+        #expect(engine.spoken.map(\.text) == ["It was the best of times.", "It was the worst of times."])
+        #expect(!model.hasHeard)
+    }
+
+    @Test func stoppingTheVoiceShowsTheExplanation() async {
+        model.load(text: Self.text, at: 0)
+        await settle()
+        model.stopSpeaking()
+        #expect(!model.isSpeaking)
+        #expect(!engine.isSpeaking)
+        #expect(model.hasHeard)
+        await settle()
+        #expect(model.hasHeard)
+    }
+
+    @Test func readsTheSentenceAgainWhenAsked() async {
+        model.load(text: Self.text, at: 0)
+        await settle()
+        engine.finish()
+        await settle()
+
+        model.toggleSpeech()
+        await settle()
+        #expect(model.isSpeaking)
+        #expect(model.hasHeard, "the explanation stays up while the sentence is read again")
+        #expect(engine.spoken.map(\.text) == ["It was the best of times.", "It was the best of times."])
+
+        model.toggleSpeech()
+        #expect(!model.isSpeaking)
+        #expect(!engine.isSpeaking)
+    }
+
+    @Test func marksTheWordBeingSpoken() async {
+        model.load(text: Self.text, at: 0)
+        await settle()
+        engine.reachWord(3..<6)
+        await settle()
+        #expect(model.spokenWord == 3..<6)
+        engine.finish()
+        await settle()
+        #expect(model.spokenWord == nil)
+    }
+
+    @Test func goesBackASentenceAndStopsAtTheFirst() async {
+        model.load(text: Self.text, at: 55)
+        await settle()
+        #expect(model.sentenceText == "Mr. Darcy bowed.")
+
+        model.previous()
+        await settle()
+        #expect(model.sentenceText == "It was the worst of times.")
+        #expect(engine.spoken.last?.text == "It was the worst of times.")
+        model.previous()
+        #expect(model.sentenceText == "It was the best of times.")
+        #expect(!model.canGoBack)
+        model.previous()
+        #expect(model.sentenceText == "It was the best of times.")
+        #expect(model.offset == 0)
+    }
+
+    @Test func reachesTheEndOfTheBookAndCanComeBack() async {
+        let last = (Self.text as NSString).range(of: "The end.").location
+        model.load(text: Self.text, at: last)
+        await settle()
+        #expect(model.sentenceText == "The end.")
+        #expect(model.offset == last)
+
+        model.next()
+        await settle()
+        #expect(model.isAtEnd)
+        #expect(model.sentence == nil)
+        #expect(model.sentenceText.isEmpty)
+        #expect(model.explanation == nil)
+        #expect(!model.isSpeaking)
+        #expect(!engine.isSpeaking)
+        #expect(model.offset == Self.text.utf16.count, "the reader's place is the end of the book")
+        model.next()
+        #expect(model.isAtEnd)
+
+        #expect(model.canGoBack)
+        model.previous()
+        #expect(!model.isAtEnd)
+        #expect(model.sentenceText == "The end.")
+    }
+
+    @Test func aBookOpenedPastItsLastSentenceIsAtTheEnd() async {
+        model.load(text: Self.text, at: Self.text.utf16.count)
+        await settle()
+        #expect(model.isAtEnd)
+        #expect(engine.spoken.isEmpty)
+    }
+
+    @Test func closingStopsTheVoiceAndKeepsThePlace() async {
+        model.load(text: Self.text, at: 0)
+        await settle()
+        model.next()
+        await settle()
+        #expect(engine.isSpeaking)
+
+        model.close()
+        #expect(!engine.isSpeaking)
+        #expect(!model.isSpeaking)
+        #expect(speaker.pending.isEmpty)
+        #expect(model.offset == 26)
+    }
+
+    @Test func aLongSentenceIsSpokenInPiecesAsOneSentence() async {
+        // Capitalised, or it would read as the end of the sentence before.
+        let long = "Clause number one, " + (2..<60).map { "clause number \($0)," }.joined(separator: " ") + " and so it ends."
+        let text = "Short one. \(long)"
+        model.load(text: text, at: 11)
+        await settle()
+        #expect(model.sentenceText == long)
+        let pieces = [engine.spoken.map(\.text), speaker.pending.map(\.text)].flatMap { $0 }
+        #expect(pieces.count > 1)
+        #expect(pieces.allSatisfy { $0.utf16.count <= ReadAloudModel.defaultPieceLimit })
+        #expect(pieces.joined(separator: " ") == long)
+
+        // A word in the second piece is marked where it sits in the whole sentence.
+        engine.finish()
+        await settle()
+        #expect(model.isSpeaking, "the sentence is not over until its last piece is")
+        #expect(!model.hasHeard)
+        engine.reachWord(0..<6)
+        await settle()
+        let second = (long as NSString).range(of: pieces[1]).location
+        #expect(model.spokenWord == second..<(second + 6))
+    }
+
+    @Test func saysSoWhenAppleIntelligenceIsOff() async throws {
+        model.load(text: Self.text, at: 0)
+        await settle()
+        #expect(model.explanation == .unavailable(.notEnabled))
+        // The sentence is still read, and the reader can still move through the book.
+        #expect(engine.spoken.map(\.text) == ["It was the best of times."])
+
+        model.retry()
+        #expect(model.explanation == .loading)
+        await settle()
+        #expect(model.explanation == .unavailable(.notEnabled))
+        model.retryIfUnavailable()
+        await settle()
+        #expect(model.explanation == .unavailable(.notEnabled))
+
+        // An explanation saved earlier needs no model.
+        try store.save(sampleLesson, bookID: Self.bookID, sentence: "It was the worst of times.", language: .english)
+        model.next()
+        await settle()
+        #expect(model.explanation == .ready(sampleLesson))
+        model.retry()
+        #expect(model.explanation == .ready(sampleLesson), "nothing to try again")
+    }
+
+    @Test func aFailedRewriteLeavesTheSavedExplanationInPlace() async throws {
+        try store.save(sampleLesson, bookID: Self.bookID, sentence: "It was the best of times.", language: .english)
+        model.load(text: Self.text, at: 0)
+        await settle()
+        model.regenerate(note: "  Too long  ")
+        #expect(model.explanation == .loading)
+        await settle()
+        #expect(model.explanation == .unavailable(.notEnabled))
+        let saved = try #require(store.lesson(bookID: Self.bookID, sentence: "It was the best of times.", language: .english))
+        #expect(saved.lesson == sampleLesson)
+        #expect(saved.rejected.isEmpty)
+
+        // Coming back to the sentence shows what is saved.
+        model.next()
+        model.previous()
+        await settle()
+        #expect(model.explanation == .ready(sampleLesson))
+    }
+
+    @Test func aBookInAnotherLanguageIsNotTaught() async {
+        let japanese = String(repeating: "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。", count: 5)
+        model.load(text: japanese, at: 9)
+        await settle()
+        #expect(model.isLoaded)
+        #expect(model.language == .japanese)
+        #expect(!model.isLanguageSupported)
+        #expect(engine.spoken.isEmpty)
+        #expect(model.explanation == nil)
+        #expect(!model.isAtEnd)
+        #expect(model.offset == 9, "the reader's place is left where it was")
+    }
+
+    @Test func theReadersNoteTravelsWithTheSurroundingText() {
+        #expect(StudyModel.context(surrounding: "Before. [It.] After.", rejection: nil) == "Before. [It.] After.")
+        #expect(StudyModel.context(surrounding: nil, rejection: nil) == nil)
+        let noted = StudyModel.context(surrounding: "Before. [It.] After.", rejection: "Explain 'want'")
+        #expect(noted?.hasPrefix("Before. [It.] After.\n") == true)
+        #expect(noted?.contains("\"Explain 'want'\"") == true)
+        let bare = StudyModel.context(surrounding: nil, rejection: "")
+        #expect(bare?.contains("not satisfied") == true)
+        #expect(bare?.contains("\"\"") == false)
+    }
+
+    @Test func wordHeadingsAddOnlyWhatHelps() {
+        func heading(_ surface: String, form: String, reading: String = "") -> String {
+            LessonView.heading(for: WordNote(
+                surface: surface, dictionaryForm: form, reading: reading, meaning: "", partOfSpeech: "", conjugation: ""))
+        }
+        #expect(heading("want", form: "want") == "want")
+        #expect(heading("Want", form: "want") == "Want")
+        #expect(heading("acknowledged", form: "acknowledge") == "acknowledged, from acknowledge")
+        #expect(heading("食べた", form: "食べる", reading: "たべた") == "食べた (たべた), from 食べる")
+    }
+
+    @Test func aFailureIsPutInTermsOfTheSentence() {
+        #expect(StudyModel.message(for: AIError.timedOut(seconds: 60)).contains("too long"))
+        #expect(StudyModel.message(for: AIError.contextTooLong).contains("too long for Apple Intelligence"))
+        #expect(StudyModel.message(for: AIError.failed("GenerationError error -1")) == "Apple Intelligence could not explain this sentence. Try again.")
+        #expect(StudyModel.message(for: CocoaError(.fileNoSuchFile)) == "Apple Intelligence could not explain this sentence. Try again.")
+        for error in [AIError.guardrail, .refusal, .busy] {
+            #expect(!StudyModel.message(for: error).contains("rephras"), "the reader typed nothing to rephrase")
+        }
+    }
+
+    @Test func everyReasonForNoExplanationsSaysWhatToDo() {
+        for reason in [AIAvailability.Reason.deviceNotEligible, .notEnabled, .modelNotReady, .other] {
+            #expect(!StudyMessage.title(for: reason).isEmpty)
+            #expect(StudyMessage.detail(for: reason).contains("Apple Intelligence") || reason == .modelNotReady)
+        }
+        #expect(StudyMessage.detail(for: .notEnabled).contains("Settings"))
+    }
+}
+
+/// Whether Apple's on-device model answers here. It does on a Mac with Apple Intelligence
+/// turned on, whose model the iOS Simulator uses; it does not on CI. Reporting itself
+/// available is not enough: a simulator older than the Mac's model says it is available and
+/// then fails every request, so the model is asked for one word.
+private let modelAnswers = Task { @MainActor in
+    guard AIAvailability.onDevice.isAvailable else { return false }
+    do {
+        _ = try await LanguageModelSession().respond(to: "Reply with the one word: ready")
+        return true
+    } catch {
+        return false
+    }
+}
+
+/// Waits for the explanation being written to arrive or fail.
+@MainActor
+private func explanationSettled(_ model: StudyModel) async -> StudyModel.Explanation? {
+    while model.explanation == .loading {
+        await withCheckedContinuation { continuation in
+            withObservationTracking {
+                _ = model.explanation
+            } onChange: {
+                continuation.resume()
+            }
+        }
+        await Task.yield()
+    }
+    return model.explanation
+}
+
+/// These tests ask Apple's on-device model for real explanations, through AIKit.
+@MainActor
+@Suite(.serialized, .enabled("Needs Apple Intelligence: run on a Mac with it turned on, in a simulator that can use the Mac's model") { await modelAnswers.value })
+struct StudyModelLiveTests {
+    static let opening = """
+    It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.
+
+    However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other of their daughters.
+
+    “My dear Mr. Bennet,” said his lady to him one day, “have you heard that Netherfield Park is let at last?”
+    """
+    static let bookID = "OL66554W"
+
+    let engine = SilentEngine()
+    let speaker: Speaker
+    let folder = temporaryFolder()
+
+    init() {
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        speaker = Speaker(
+            preferences: VoicePreferences(defaults: defaults),
+            catalog: VoiceCatalog(systemVoices: ReadAloudTests.NoVoices(), neuralVoices: []),
+            systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
+    }
+
+    /// The teacher the app uses, with room for a slow first answer.
+    static func liveTeacher(_ language: TextLanguage) -> SentenceTeacher {
+        SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 120))
+    }
+
+    private func describe(_ lesson: SentenceLesson) -> String {
+        var lines = ["plain: \(lesson.translation)"]
+        lines += lesson.words.map { "word: \(LessonView.heading(for: $0)) [\($0.partOfSpeech)] = \($0.meaning) | \($0.conjugation)" }
+        lines += lesson.grammar.map { "grammar: \($0.pattern) = \($0.explanation)" }
+        return lines.joined(separator: "\n")
+    }
+
+    @Test func explainsASentenceOnceAndSavesIt() async throws {
+        let model = StudyModel(
+            bookID: Self.bookID, speaker: speaker, store: LessonStore(directory: folder), teacher: Self.liveTeacher)
+        model.load(text: Self.opening, at: 0)
+        #expect(model.explanation == .loading)
+        let explanation = await explanationSettled(model)
+        guard case .ready(let lesson) = explanation else {
+            Issue.record("No explanation: \(String(describing: explanation))")
+            return
+        }
+        print("STUDY-LESSON first\n\(model.sentenceText)\n\(describe(lesson))\nSTUDY-LESSON end")
+        #expect(!lesson.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(lesson.characters.isEmpty, "English has no characters to teach")
+        model.close()
+
+        // The next launch: a new store on the same folder, and no model to ask. The same
+        // explanation is there, so it was saved and is not written again.
+        let later = StudyModel(
+            bookID: Self.bookID, speaker: speaker, store: LessonStore(directory: folder),
+            teacher: StudyModelTests.teacherWithIntelligenceOff)
+        later.load(text: Self.opening, at: 0)
+        #expect(later.explanation == .ready(lesson))
+        later.close()
+    }
+
+    @Test func writesAnotherExplanationWhenTheReaderTurnsOneDown() async throws {
+        let store = LessonStore(directory: folder)
+        let model = StudyModel(bookID: Self.bookID, speaker: speaker, store: store, teacher: Self.liveTeacher)
+        let second = (Self.opening as NSString).range(of: "However").location
+        model.load(text: Self.opening, at: second)
+        guard case .ready(let first) = await explanationSettled(model) else {
+            Issue.record("No explanation: \(String(describing: model.explanation))")
+            return
+        }
+        print("STUDY-LESSON second\n\(model.sentenceText)\n\(describe(first))\nSTUDY-LESSON end")
+
+        let note = "Say what 'rightful property' means here."
+        model.regenerate(note: note)
+        #expect(model.explanation == .loading)
+        guard case .ready(let rewritten) = await explanationSettled(model) else {
+            Issue.record("No second explanation: \(String(describing: model.explanation))")
+            return
+        }
+        print("STUDY-LESSON rewritten after note: \(note)\n\(describe(rewritten))\nSTUDY-LESSON end")
+        #expect(!rewritten.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        let saved = try #require(store.lesson(bookID: Self.bookID, sentence: model.sentenceText, language: .english))
+        #expect(saved.lesson == rewritten)
+        #expect(saved.rejected.map(\.lesson) == [first])
+        #expect(saved.rejected.map(\.note) == [note])
+        model.close()
+    }
+}
