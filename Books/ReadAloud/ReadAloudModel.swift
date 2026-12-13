@@ -102,6 +102,9 @@ final class ReadAloudModel {
         onMove: (@MainActor (Int, Bool) -> Void)? = nil, onStop: (@MainActor (Int) -> Void)? = nil
     ) {
         stop()
+        // The speaker has one user at a time. Anything else speaking through it, such as
+        // study mode in another window, gives way, and hears of it as a cancellation.
+        speaker.stop()
         pieceLimit = Self.defaultPieceLimit
         failures = [:]
         paceVoice = nil

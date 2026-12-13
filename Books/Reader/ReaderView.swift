@@ -9,10 +9,12 @@ struct ReaderView: View {
     @Environment(\.theme) private var theme
     @Environment(LibraryStore.self) private var library
     @Environment(ReadAloudModel.self) private var readAloud
+    @Environment(\.lessonStore) private var lessons
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @State private var model: ReaderModel
     @State private var turnsForward = true
     @State private var isFocusing = false
+    @State private var isStudying = false
     @State private var isChoosingVoice = false
 
     private let book: Book
@@ -38,6 +40,14 @@ struct ReaderView: View {
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .fullScreenCover(isPresented: $isFocusing) {
             FocusView(title: book.title, text: model.text, startOffset: model.startOffset) { offset in
+                model.moveCursor(to: offset)
+            }
+        }
+        .fullScreenCover(isPresented: $isStudying) {
+            StudyView(
+                bookID: book.id, title: book.title, text: model.text, startOffset: model.startOffset,
+                readAloud: readAloud, lessons: lessons
+            ) { offset in
                 model.moveCursor(to: offset)
             }
         }
@@ -121,7 +131,7 @@ struct ReaderView: View {
         return nil
     }
 
-    /// Puts the cursor on a word. Reading aloud carries on from it; focus mode opens at it.
+    /// Puts the cursor on a word. Reading aloud carries on from it; focus mode and study mode open at it.
     private func select(_ word: Range<Int>) {
         model.moveCursor(to: word.lowerBound)
         if isReadingAloud {
@@ -164,6 +174,14 @@ struct ReaderView: View {
             }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(model.state != .ready)
+            Button("Study mode", systemImage: "graduationcap") {
+                // Study mode speaks through the same voice, so a reading stops first, whichever
+                // window and book it is in.
+                readAloud.stop()
+                isStudying = true
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            .disabled(model.state != .ready)
             // In a menu, so the book's title keeps its room on an iPhone.
             Menu("Text size", systemImage: "textformat.size") {
                 Button("Larger text", systemImage: "textformat.size.larger") {
