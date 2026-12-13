@@ -32,6 +32,15 @@ final class ReaderModel {
     @ObservationIgnored private let library: LibraryStore
     /// The whole book.
     @ObservationIgnored private(set) var text = ""
+    /// The book's furigana, in order of place.
+    @ObservationIgnored private(set) var ruby: [RubySpan] = []
+    /// The language the book is written in, as a BCP 47 code: what its source says, or
+    /// else what its text looks to be. `nil` until the book has loaded, and when it
+    /// cannot be told. It decides how words are found, how pages are set and which voice reads.
+    private(set) var language: String?
+
+    /// True for a book in Japanese, which is set, split into words and read in its own way.
+    var isJapanese: Bool { JapaneseText.isJapanese(code: language) }
     @ObservationIgnored private var layout: Layout?
     @ObservationIgnored private var layoutTask: Task<Void, Never>?
     @ObservationIgnored private var isLayingOut = false
@@ -57,6 +66,28 @@ final class ReaderModel {
         return Array(first..<min(first + pagesPerSpread, pages.count))
     }
 
+    /// The furigana on a page, placed by offsets in the page's text. A reading whose
+    /// characters run over the end of the page is left out there.
+    func ruby(onPage index: Int) -> [RubySpan] {
+        guard !ruby.isEmpty, pages.indices.contains(index) else { return [] }
+        let page = pages[index]
+        var low = 0
+        var high = ruby.count
+        while low < high {
+            let middle = (low + high) / 2
+            if ruby[middle].location < page.lowerBound { low = middle + 1 } else { high = middle }
+        }
+        var found: [RubySpan] = []
+        while low < ruby.count, ruby[low].location < page.upperBound {
+            let span = ruby[low]
+            if span.location + span.length <= page.upperBound {
+                found.append(RubySpan(location: span.location - page.lowerBound, length: span.length, reading: span.reading))
+            }
+            low += 1
+        }
+        return found
+    }
+
     func text(onPage index: Int) -> String {
         guard pages.indices.contains(index) else { return "" }
         let range = pages[index]
@@ -71,7 +102,10 @@ final class ReaderModel {
     func load() async {
         guard state != .ready, let book = library.book(id: bookID) else { return }
         do {
-            text = try await library.text(for: book)
+            let content = try await library.content(for: book)
+            text = content.text
+            ruby = content.ruby
+            language = book.language ?? StudyLanguage.code(of: content.text, near: book.position)
             state = .ready
             if let layout {
                 // Through `layoutTask`, so a new layout cancels this one too.
@@ -121,17 +155,23 @@ final class ReaderModel {
     /// range in the book. A tap between words, or past the end of a line, finds the nearest
     /// word on that line. `nil` where there is no word: margins and the space between paragraphs.
     func word(at point: CGPoint, onPage index: Int) -> Range<Int>? {
-        guard let layout, pages.indices.contains(index),
-              let character = PageLayout(text: text(onPage: index), style: layout.style, size: layout.size)
-                  .characterIndex(at: point) else { return nil }
-        return FocusText.wordRange(at: pages[index].lowerBound + character, in: text)
+        guard let layout, pages.indices.contains(index) else { return nil }
+        if layout.style.isJapanese {
+            guard let character = GridLayout(text: text(onPage: index), ruby: ruby(onPage: index), style: layout.style, size: layout.size)
+                .characterIndex(at: point) else { return nil }
+            // A tap on a full stop or a closing bracket means the word it follows.
+            return JapaneseText.wordRange(at: pages[index].lowerBound + character, in: text as NSString, preferringPrevious: true)
+        }
+        guard let character = PageLayout(text: text(onPage: index), style: layout.style, size: layout.size)
+            .characterIndex(at: point) else { return nil }
+        return FocusText.wordRange(at: pages[index].lowerBound + character, in: text, language: language)
     }
 
     /// Puts the cursor on the word at a text offset, or the next word after it, shows its
     /// page and saves it as the reader's place. Past the last word there is no cursor.
     @discardableResult
     func moveCursor(to offset: Int) -> Range<Int>? {
-        cursor = FocusText.wordRange(at: offset, in: text)
+        cursor = FocusText.wordRange(at: offset, in: text, language: language)
         // A word broken across pages starts on the page before; stay on the page tapped.
         let start = cursor?.lowerBound ?? offset
         let samePage = pages.isEmpty || Paginator.pageIndex(containing: start, in: pages) == Paginator.pageIndex(containing: offset, in: pages)
@@ -179,8 +219,9 @@ final class ReaderModel {
 
     private func paginate(_ layout: Layout) async {
         let text = text
+        let ruby = ruby
         let worker = Task.detached(priority: .userInitiated) {
-            Paginator.pages(in: text, style: layout.style, size: layout.size)
+            Paginator.pages(in: text, ruby: ruby, style: layout.style, size: layout.size)
         }
         // A detached task is not cancelled with this one, so pass the cancellation on.
         let pages = await withTaskCancellationHandler {

@@ -9,6 +9,13 @@ struct FocusWord: Equatable, Sendable {
 /// The text side of focus mode: splitting a book into words and deciding how long
 /// each flash stays up.
 enum FocusText {
+    /// Every word of a book in a language, with its place in the text. Japanese has no
+    /// spaces, so its words are found with the system's word breaker; in other languages
+    /// a word is a run of characters between spaces.
+    static func words(in text: String, language: String?) -> [FocusWord] {
+        JapaneseText.isJapanese(code: language) ? JapaneseText.words(in: text) : words(in: text)
+    }
+
     /// Every run of non-space characters, with its place in the text. Punctuation stays
     /// attached to its word, as it reads on a page.
     static func words(in text: String) -> [FocusWord] {
@@ -46,6 +53,14 @@ enum FocusText {
     static func wordIndex(at offset: Int, in words: [FocusWord]) -> Int {
         guard !words.isEmpty else { return 0 }
         return words.firstIndex { $0.range.upperBound > offset } ?? words.count - 1
+    }
+
+    /// The word at a text offset in a book in a language, or the next word when the offset
+    /// falls between words. In Japanese a word is one the system's word breaker finds,
+    /// without its punctuation.
+    static func wordRange(at offset: Int, in text: String, language: String?) -> Range<Int>? {
+        guard JapaneseText.isJapanese(code: language) else { return wordRange(at: offset, in: text) }
+        return JapaneseText.wordRange(at: offset, in: text as NSString)
     }
 
     /// The word at a text offset, or the next one when the offset falls between words.
@@ -118,6 +133,44 @@ enum FocusText {
         default: 4
         }
         return letters[pivot]
+    }
+
+    /// How many Japanese characters are read in the time of one English word. Reading
+    /// speeds in Japanese are counted in characters; a word of English comes to about two.
+    static let japaneseCharactersPerWord = 2
+
+    /// How long a flash stays on screen in a book in a language. Japanese words run from
+    /// one character to many, so there the time follows the characters shown: at 300 words
+    /// a minute, 600 characters a minute, with a little more at 、 and at a sentence's end.
+    static func duration(for words: [FocusWord], wordsPerMinute: Int, language: String?) -> Duration {
+        guard JapaneseText.isJapanese(code: language) else { return duration(for: words, wordsPerMinute: wordsPerMinute) }
+        let base = 60.0 / Double(max(wordsPerMinute, 1))
+        let characters = words.map { readingLength(of: $0.text) }.reduce(0, +)
+        // A single kana still needs long enough to be seen.
+        var seconds = base * max(Double(characters) / Double(japaneseCharactersPerWord), 0.6)
+        for word in words {
+            guard let last = word.text.trimmingCharacters(in: closingMarks).last else { continue }
+            if "。！？!?".contains(last) {
+                seconds += base * 1.2
+            } else if "、，；：…―".contains(last) {
+                seconds += base * 0.5
+            }
+        }
+        return .seconds(seconds)
+    }
+
+    /// The characters of a word that are read: its letters and digits, not its punctuation.
+    static func readingLength(of word: String) -> Int {
+        word.reduce(0) { $0 + ($1.isLetter || $1.isNumber ? 1 : 0) }
+    }
+
+    /// Quotation marks and brackets that close after a sentence's last mark.
+    static let closingMarks = CharacterSet(charactersIn: "\"'”’)]」』）〕］｝〉》】")
+
+    /// True when a word ends a sentence, in any language the app reads.
+    static func endsSentence(_ word: String) -> Bool {
+        guard let last = word.trimmingCharacters(in: closingMarks).last else { return false }
+        return ".!?。！？".contains(last)
     }
 
     /// How long a flash of words stays on screen. Sentence ends and commas get a breath,

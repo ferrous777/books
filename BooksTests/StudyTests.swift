@@ -388,11 +388,11 @@ struct StudyModelTests {
     }
 
     @Test func aBookInAnotherLanguageIsNotTaught() async {
-        let japanese = String(repeating: "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。", count: 5)
-        model.load(text: japanese, at: 9)
+        let korean = String(repeating: "나는 고양이다. 이름은 아직 없다. 어디서 태어났는지 도무지 짐작이 가지 않는다. ", count: 5)
+        model.load(text: korean, at: 9)
         await settle()
         #expect(model.isLoaded)
-        #expect(model.languageCode == "ja")
+        #expect(model.languageCode == "ko")
         #expect(!model.isLanguageSupported)
         #expect(engine.spoken.isEmpty)
         #expect(model.explanation == nil)
@@ -410,7 +410,8 @@ struct StudyModelTests {
         #expect(StudyLanguage.teachable(code: "en") == .english)
         #expect(StudyLanguage.teachable(code: "en-GB") == .english)
         #expect(StudyLanguage.teachable(code: "fr") == nil)
-        #expect(StudyLanguage.teachable(code: "ja") == nil, "Japanese is not taught yet")
+        #expect(StudyLanguage.teachable(code: "ja") == .japanese)
+        #expect(StudyLanguage.teachable(code: "ja-JP") == .japanese)
         #expect(StudyLanguage.teachable(code: nil) == nil)
         #expect(!StudyLanguage.name(code: "fr").isEmpty)
 
@@ -669,8 +670,73 @@ struct StudyModelLiveTests {
     private func describe(_ lesson: SentenceLesson) -> String {
         var lines = ["plain: \(lesson.translation)"]
         lines += lesson.words.map { "word: \(LessonView.heading(for: $0)) [\($0.partOfSpeech)] = \($0.meaning) | \($0.conjugation)" }
+        lines += lesson.characters.map { "character: \($0.character) \($0.meanings) on \($0.onReadings) kun \($0.kunReadings) words \($0.commonWords)" }
         lines += lesson.grammar.map { "grammar: \($0.pattern) = \($0.explanation)" }
         return lines.joined(separator: "\n")
+    }
+
+    /// A Japanese sentence as study mode shows it: the dictionary's words and kanji, with
+    /// what the model wrote of the same words.
+    private func describe(_ gloss: SentenceGloss, with lesson: SentenceLesson) -> String {
+        let merged = LessonView.rows(for: gloss, lesson: lesson)
+        var lines = ["translation: \(lesson.translation)"]
+        lines += merged.rows.map { "word: \($0.heading) [\($0.partOfSpeech)] = \($0.meanings.joined(separator: "; ")) | here: \($0.inContext) | \($0.conjugation)" }
+        lines += merged.others.map { "model's word: \(LessonView.heading(for: $0)) = \($0.meaning)" }
+        lines += gloss.kanji.map { kanji in
+            "kanji: \(kanji.literal) \(kanji.meanings.joined(separator: ", ")) | on \(kanji.onReadings.joined(separator: "、")) | kun \(kanji.kunReadings.joined(separator: "、")) | \(LessonView.facts(about: kanji) ?? "") | \(kanji.commonWords.map(LessonView.line(for:)).joined(separator: " / "))"
+        }
+        lines += lesson.grammar.map { "grammar: \($0.pattern) = \($0.explanation)" }
+        return lines.joined(separator: "\n")
+    }
+
+    static let japaneseOpening = "　吾輩は猫である。名前はまだ無い。\n\n　どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。"
+
+    @Test func explainsAJapaneseSentenceWithTheDictionaryAndSavesIt() async throws {
+        let bookID = "aozora-000789"
+        let model = StudyModel(bookID: bookID, speaker: speaker, store: LessonStore(directory: folder), teacher: StudyLanguage.teacher(for:dictionary:))
+        model.load(text: Self.japaneseOpening, at: 0, language: "ja")
+        #expect(model.language == .japanese)
+        #expect(model.sentenceText == "吾輩は猫である。")
+        #expect(model.explanation == .loading)
+        // The dictionary's notes are there before the model answers.
+        let gloss = try #require(model.gloss)
+        #expect(gloss.words.map(\.surface) == ["吾輩", "は", "猫", "で", "ある"])
+        #expect(gloss.kanji.map(\.literal) == ["吾", "輩", "猫"])
+
+        let explanation = await explanationSettled(model)
+        guard case .ready(let lesson) = explanation else {
+            Issue.record("No explanation: \(String(describing: explanation))")
+            return
+        }
+        print("STUDY-LESSON japanese\n\(model.sentenceText)\n\(describe(gloss, with: lesson))\nSTUDY-LESSON model's own\n\(describe(lesson))\nSTUDY-LESSON end")
+        #expect(!lesson.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(engine.spoken.first?.language == "ja")
+        model.close()
+
+        // The next launch, with no model to ask: the lesson was saved for this book and
+        // sentence, as Japanese, and the dictionary's notes come with it.
+        let later = StudyModel(
+            bookID: bookID, speaker: speaker, store: LessonStore(directory: folder),
+            teacher: StudyModelTests.teacherWithIntelligenceOff)
+        later.load(text: Self.japaneseOpening, at: 0, language: "ja")
+        #expect(later.explanation == .ready(lesson))
+        #expect(later.gloss == gloss)
+        #expect(LessonStore(directory: folder).lesson(bookID: bookID, sentence: "吾輩は猫である。", language: .japanese)?.lesson == lesson)
+
+        // A longer sentence, with conjugated verbs and more kanji.
+        later.close()
+        let second = StudyModel(bookID: bookID, speaker: speaker, store: LessonStore(directory: folder), teacher: StudyLanguage.teacher(for:dictionary:))
+        second.load(text: Self.japaneseOpening, at: (Self.japaneseOpening as NSString).range(of: "何でも").location, language: "ja")
+        let longer = await explanationSettled(second)
+        if case .ready(let lesson) = longer, let gloss = second.gloss {
+            print("STUDY-LESSON japanese longer\n\(second.sentenceText)\n\(describe(gloss, with: lesson))\nSTUDY-LESSON end")
+        } else {
+            // Whatever the model does with a long sentence, the reader is told, and the
+            // dictionary's notes are still there.
+            print("STUDY-LESSON japanese longer: \(String(describing: longer))")
+            #expect(second.gloss != nil)
+        }
+        second.close()
     }
 
     @Test func explainsASentenceOnceAndSavesIt() async throws {

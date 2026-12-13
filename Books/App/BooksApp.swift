@@ -34,7 +34,7 @@ struct Services {
         let process = ProcessInfo.processInfo
         let underTest = process.environment["XCTestConfigurationFilePath"] != nil
         guard underTest else {
-            let catalog = OpenLibraryCatalog()
+            let catalog = LibraryCatalog()
             // Long-form audio, so reading carries on with the screen locked.
             let speaker = Speaker(audioSession: LongFormAudioSession())
             return Services(
@@ -46,7 +46,7 @@ struct Services {
         }
 
         // Reading settings live in the standard defaults; start each test run from the defaults.
-        for key in ["reader.fontSize", "focus.wordsPerMinute", "focus.phraseLength"] {
+        for key in ["reader.fontSize", "reader.furigana", "reader.vertical", "focus.wordsPerMinute", "focus.phraseLength"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         let suite = "books.testing"

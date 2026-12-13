@@ -77,20 +77,21 @@ final class LibraryStore {
         downloading.insert(entry.id)
         defer { downloading.remove(entry.id) }
 
-        let (text, source) = try await catalog.text(from: entry.sources)
+        let (content, source) = try await catalog.content(from: entry.sources)
         // Sync may have brought the book in from another device during the download.
         // That record holds a reading position, so it stays.
         if let synced = book(id: entry.id) {
             if synced.source == source {
-                try? save(text, for: entry.id)
+                try? save(content, for: entry.id)
             }
             return
         }
-        try save(text, for: entry.id)
+        try save(content, for: entry.id)
         let date = now()
         store(Book(
             id: entry.id, title: entry.title, author: entry.author, year: entry.year, coverID: entry.coverID,
-            source: source, addedAt: date, length: text.utf16.count, updatedAt: date))
+            source: source, addedAt: date, length: content.text.utf16.count, updatedAt: date,
+            language: Self.language(of: source)))
     }
 
     func remove(_ book: Book) {
@@ -98,7 +99,7 @@ final class LibraryStore {
         record.isDeleted = true
         record.updatedAt = now()
         store(record)
-        try? FileManager.default.removeItem(at: textURL(for: book.id))
+        removeFiles(for: book.id)
     }
 
     /// Saves the reader's place in a book.
@@ -111,32 +112,60 @@ final class LibraryStore {
 
     // MARK: - Text
 
+    /// The language a source's books are in, where the source has books in only one.
+    static func language(of source: TextSource) -> String? {
+        if case .aozora = source { return "ja" }
+        return nil
+    }
+
     /// The book's text. A book that arrived from another device is downloaded on first open.
     func text(for book: Book) async throws -> String {
+        try await content(for: book).text
+    }
+
+    /// The book's text and its furigana, if it has any.
+    func content(for book: Book) async throws -> BookContent {
         if let saved = try? String(contentsOf: textURL(for: book.id), encoding: .utf8) {
-            return saved
+            let ruby = (try? Data(contentsOf: rubyURL(for: book.id))).flatMap { try? JSONDecoder().decode([RubySpan].self, from: $0) }
+            return BookContent(text: saved, ruby: ruby ?? [])
         }
-        let (text, _) = try await catalog.text(from: [book.source])
+        let (content, _) = try await catalog.content(from: [book.source])
+        let text = content.text
         // While downloading, another device may have moved the book to another edition, or
         // deleted it. Text from the old source must not be saved under the book's ID.
         guard let current = self.book(id: book.id), current.source == book.source else {
             throw CancellationError()
         }
-        try save(text, for: book.id)
+        try save(content, for: book.id)
         if var record = records[book.id], record.length != text.utf16.count {
             record.length = text.utf16.count
             store(record, touching: false)
         }
-        return text
+        return content
     }
 
     private func textURL(for id: String) -> URL {
         directory.appending(path: "\(id).txt")
     }
 
-    private func save(_ text: String, for id: String) throws {
+    /// Furigana is kept beside the text, which stays plain so it reads the same everywhere.
+    private func rubyURL(for id: String) -> URL {
+        directory.appending(path: "\(id).ruby.json")
+    }
+
+    private func save(_ content: BookContent, for id: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try text.write(to: textURL(for: id), atomically: true, encoding: .utf8)
+        try content.text.write(to: textURL(for: id), atomically: true, encoding: .utf8)
+        if content.ruby.isEmpty {
+            try? FileManager.default.removeItem(at: rubyURL(for: id))
+        } else {
+            try JSONEncoder().encode(content.ruby).write(to: rubyURL(for: id), options: .atomic)
+        }
+    }
+
+    private func removeFiles(for id: String) {
+        try? FileManager.default.removeItem(at: textURL(for: id))
+        try? FileManager.default.removeItem(at: rubyURL(for: id))
     }
 
     // MARK: - Sync
@@ -169,7 +198,7 @@ final class LibraryStore {
         for (id, theirs) in remoteByID where (records[id]?.updatedAt ?? .distantPast) < theirs.updatedAt {
             // Saved text belongs to one source: positions in another edition do not match it.
             if theirs.isDeleted || records[id]?.source != theirs.source {
-                try? FileManager.default.removeItem(at: textURL(for: id))
+                removeFiles(for: id)
             }
             records[id] = theirs
             changed = true

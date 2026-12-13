@@ -13,6 +13,8 @@ struct FocusView: View {
     let title: String
     let text: String
     let startOffset: Int
+    /// The book's language as a BCP 47 code, when known.
+    var language: String?
     /// Called with the reader's new place when focus mode closes.
     let onClose: (Int) -> Void
 
@@ -20,7 +22,7 @@ struct FocusView: View {
         NavigationStack {
             VStack(spacing: theme.spacing.stack.loose) {
                 Spacer()
-                FocusPhraseView(phrase: model.phrase.map(\.text))
+                FocusPhraseView(phrase: model.phrase.map(\.text), isJapanese: model.isJapanese)
                     .frame(maxWidth: .infinity)
                     .frame(height: 120)
                     .contentShape(Rectangle())
@@ -44,7 +46,7 @@ struct FocusView: View {
         .task {
             model.setSpeed(savedSpeed)
             model.setPhraseLength(savedPhraseLength)
-            await model.load(text: text, at: startOffset)
+            await model.load(text: text, at: startOffset, language: language)
         }
         .onChange(of: model.wordsPerMinute) { _, speed in savedSpeed = speed }
         .onChange(of: model.phraseLength) { _, length in savedPhraseLength = length }
@@ -92,7 +94,9 @@ struct FocusView: View {
                 Button("Slower", systemImage: "minus") { model.changeSpeed(by: -1) }
                     .keyboardShortcut(.downArrow, modifiers: [])
                     .disabled(model.wordsPerMinute <= FocusModel.speeds.lowerBound)
-                Text("\(model.wordsPerMinute) words a minute")
+                Text(model.isJapanese
+                     ? "\(model.charactersPerMinute) characters a minute"
+                     : "\(model.wordsPerMinute) words a minute")
                     .monospacedDigit()
                     .frame(minWidth: 190)
                     .accessibilityIdentifier("focus.speed")
@@ -127,6 +131,10 @@ struct FocusView: View {
 private struct FocusPhraseView: View {
     @Environment(\.theme) private var theme
     let phrase: [String]
+    /// Japanese words are written without spaces between them.
+    var isJapanese = false
+
+    private var separator: String { isJapanese ? "" : " " }
 
     private var font: Font {
         .system(size: phrase.count > 2 ? 34 : 44, weight: .regular, design: .serif)
@@ -147,7 +155,7 @@ private struct FocusPhraseView: View {
                 }
                 .foregroundStyle(theme.colors.text.primary)
             } else {
-                Text(phrase.joined(separator: " "))
+                Text(phrase.joined(separator: separator))
                     .foregroundStyle(theme.colors.text.primary)
                     .multilineTextAlignment(.center)
             }
@@ -156,7 +164,7 @@ private struct FocusPhraseView: View {
         .lineLimit(1)
         .minimumScaleFactor(0.4)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(phrase.joined(separator: " "))
+        .accessibilityLabel(phrase.joined(separator: separator))
         .accessibilityIdentifier("focus.phrase")
     }
 }

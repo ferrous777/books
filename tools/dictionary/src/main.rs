@@ -27,6 +27,11 @@ struct Args {
     /// Database to write.
     #[arg(long, default_value = "dictionary.sqlite")]
     out: PathBuf,
+
+    /// Build the copy bundled in the app: without the English full-text index, which the
+    /// app does not use, and with the commonest words for each kanji.
+    #[arg(long)]
+    app: bool,
 }
 
 fn run(args: Args) -> Result<()> {
@@ -56,7 +61,12 @@ fn run(args: Args) -> Result<()> {
     }
 
     eprintln!("Writing {} …", args.out.display());
-    db::write(&args.out, &dict, &kanji, &sources)?;
+    let variant = if args.app {
+        db::Variant::App
+    } else {
+        db::Variant::Full
+    };
+    db::write_variant(&args.out, &dict, &kanji, &sources, variant)?;
     let size = std::fs::metadata(&args.out)?.len();
     eprintln!("Done: {:.1} MB", size as f64 / 1_000_000.0);
     Ok(())

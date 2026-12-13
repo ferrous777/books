@@ -6,6 +6,8 @@ import UIKit
 /// onto the page is exactly what fits.
 struct PageTextView: UIViewRepresentable {
     let text: String
+    /// The furigana of this page's text, placed by offsets in it.
+    var ruby: [RubySpan] = []
     let style: PageStyle
     let color: Color
     /// A range of this page's text to mark with a band of colour, in UTF-16 offsets: the
@@ -30,7 +32,7 @@ struct PageTextView: UIViewRepresentable {
 
     func updateUIView(_ view: PageTextUIView, context: Context) {
         view.page = PageTextUIView.Page(
-            text: text, style: style, color: UIColor(color),
+            text: text, ruby: ruby, style: style, color: UIColor(color),
             highlight: highlight, spokenWord: spokenWord, highlightColor: UIColor(highlightColor))
         view.accessibilityLabel = text
     }
@@ -39,6 +41,7 @@ struct PageTextView: UIViewRepresentable {
 final class PageTextUIView: UIView {
     struct Page: Equatable {
         let text: String
+        var ruby: [RubySpan] = []
         let style: PageStyle
         let color: UIColor
         var highlight: Range<Int>?
@@ -56,6 +59,10 @@ final class PageTextUIView: UIView {
         guard let page, let context = UIGraphicsGetCurrentContext() else { return }
         let color = page.color.resolvedColor(with: traitCollection)
         let highlightColor = page.highlightColor.resolvedColor(with: traitCollection)
+        if page.style.isJapanese {
+            drawJapanese(page, color: color, highlightColor: highlightColor, in: context)
+            return
+        }
         let attributed = NSMutableAttributedString(string: page.text, attributes: page.style.attributes(color: color))
         if let word = page.spokenWord, word.lowerBound >= 0, word.upperBound <= attributed.length {
             attributed.addAttributes([
@@ -79,6 +86,27 @@ final class PageTextUIView: UIView {
             context.fillPath()
         }
         CTFrameDraw(layout.frame, context)
+    }
+
+    /// Japanese pages are set on an even grid of lines, with furigana, across or down.
+    private func drawJapanese(_ page: Page, color: UIColor, highlightColor: UIColor, in context: CGContext) {
+        let attributed = GridLayout.attributed(page.text, ruby: page.ruby, style: page.style, color: color)
+        if let word = page.spokenWord, word.lowerBound >= 0, word.upperBound <= attributed.length {
+            // Colour alone: a line under the word would run into the furigana of the next line.
+            attributed.addAttribute(.foregroundColor, value: highlightColor, range: NSRange(location: word.lowerBound, length: word.count))
+        }
+        let layout = GridLayout(attributed, style: page.style, size: bounds.size)
+        if let highlight = page.highlight {
+            context.setFillColor(highlightColor.withAlphaComponent(0.22).cgColor)
+            for band in layout.bands(for: highlight) {
+                context.addPath(UIBezierPath(roundedRect: band.insetBy(dx: -1, dy: -1), cornerRadius: 3).cgPath)
+            }
+            context.fillPath()
+        }
+        // Core Text draws from the bottom-left corner.
+        context.translateBy(x: 0, y: bounds.height)
+        context.scaleBy(x: 1, y: -1)
+        layout.draw(in: context)
     }
 }
 

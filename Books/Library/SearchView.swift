@@ -21,6 +21,14 @@ struct SearchView: View {
     /// Counts searches, so only the latest one shows its results.
     @State private var latestSearch = 0
     @State private var failedDownloads: Set<String> = []
+    /// A catalog that could not be reached for the results showing.
+    @State private var missingSource: CatalogSource?
+    /// True when the catalog went missing while more results were being loaded: trying
+    /// again then carries on from where the list stopped.
+    @State private var stoppedLoadingMore = false
+    /// Whether the catalog has more to show, and where it has got to.
+    @State private var hasMore = false
+    @State private var cursor: CatalogCursor?
     @FocusState private var isQueryFocused: Bool
     @AppStorage("search.sort") private var savedSort = CatalogSort.relevance.rawValue
 
@@ -64,11 +72,14 @@ struct SearchView: View {
 
                 if phase == .done || isLoadingMore || (phase == .searching && !results.isEmpty) {
                     refineSection
+                    if let missingSource {
+                        missingNotice(missingSource)
+                    }
                     Section {
                         ForEach(results) { entry in
                             row(for: entry)
                         }
-                        if query.hasMore(total: total) {
+                        if hasMore {
                             moreButton
                         }
                     } header: {
@@ -235,6 +246,9 @@ struct SearchView: View {
                 if let popularity = Self.popularity(of: entry) {
                     Text(popularity).textStyle(.caption, color: .secondary)
                 }
+                if let source = Self.sourceLine(for: entry) {
+                    Text(source).textStyle(.caption, color: .secondary)
+                }
                 if failedDownloads.contains(entry.id) {
                     Text("Couldn't download this book's text.").textStyle(.caption, color: .danger)
                 }
@@ -242,6 +256,38 @@ struct SearchView: View {
             Spacer()
             addButton(for: entry)
         }
+    }
+
+    /// Where the text comes from, and for an Aozora Bunko work which spelling it is in
+    /// and its author's name in Latin letters.
+    nonisolated static func sourceLine(for entry: CatalogEntry) -> String? {
+        guard let source = entry.sourceName else { return nil }
+        let name = source == TextSource.aozora("").name ? "\(source) (青空文庫) · Japanese" : source
+        return [name, entry.detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Says which catalog is missing from the results, with a way to ask again.
+    private func missingNotice(_ source: CatalogSource) -> some View {
+        Section {
+            Label {
+                Text(source == .aozora
+                     ? "Aozora Bunko's catalogue could not be loaded, so its Japanese books are not listed."
+                     : "Open Library could not be reached. These results are from Aozora Bunko alone.")
+                    .textStyle(.caption, color: .secondary)
+            } icon: {
+                Image(systemName: "wifi.exclamationmark")
+                    .foregroundStyle(theme.colors.feedback.danger.onSurface)
+            }
+            Button("Try again") {
+                if stoppedLoadingMore {
+                    Task { await loadMore() }
+                } else {
+                    run(query.withPage(1))
+                }
+            }
+            .accessibilityLabel(source == .aozora ? "Try loading Aozora Bunko again" : "Try Open Library again")
+        }
+        .accessibilityIdentifier("search.missingSource")
     }
 
     /// Rating, readers and editions, as far as Open Library knows them.
@@ -325,7 +371,7 @@ struct SearchView: View {
                     Label("No books found", systemImage: "magnifyingglass")
                 } description: {
                     Text(query.filters.isEmpty
-                         ? "Try other words. Only public-domain books with text to download are shown."
+                         ? "Try other words, in English or Japanese. Only public-domain books with text to download are shown."
                          : "Try removing a filter.")
                 } actions: {
                     if let last = query.filters.last {
@@ -340,11 +386,17 @@ struct SearchView: View {
 
     /// Searches for `newQuery` and shows its first page; earlier searches still running are ignored.
     private func run(_ newQuery: CatalogQuery) {
+        var newQuery = newQuery
+        newQuery.cursor = nil
         query = newQuery
+        stoppedLoadingMore = false
+        cursor = nil
+        hasMore = false
         guard newQuery.isRunnable else {
             latestSearch += 1
             results = []
             total = 0
+            missingSource = nil
             phase = .idle
             return
         }
@@ -358,11 +410,15 @@ struct SearchView: View {
                 guard search == latestSearch else { return }
                 results = page.entries
                 total = page.total
+                missingSource = page.missing
+                cursor = page.cursor
+                hasMore = page.hasMore ?? newQuery.hasMore(total: page.total)
                 phase = .done
             } catch {
                 guard search == latestSearch else { return }
                 results = []
                 total = 0
+                missingSource = nil
                 phase = .failed
             }
         }
@@ -373,11 +429,21 @@ struct SearchView: View {
         isLoadingMore = true
         defer { isLoadingMore = false }
         let search = latestSearch
-        let next = query.withPage(query.page + 1)
+        var next = query.withPage(query.page + 1)
+        next.cursor = cursor
         guard let page = try? await catalog.search(next), search == latestSearch else { return }
         let known = Set(results.map(\.id))
         results += page.entries.filter { !known.contains($0.id) }
         total = page.total
+        cursor = page.cursor
+        hasMore = page.hasMore ?? next.hasMore(total: page.total)
+        if stoppedLoadingMore || page.missing != nil {
+            // A catalog that dropped out part-way is waited for: the list stops before
+            // its books and carries on from there when asked again.
+            missingSource = page.missing
+            stoppedLoadingMore = page.missing != nil
+        }
+        next.cursor = nil
         query = next
     }
 }
@@ -450,5 +516,5 @@ struct ChipFlow: Layout {
 }
 
 extension EnvironmentValues {
-    @Entry var bookCatalog: any BookCatalog = OpenLibraryCatalog()
+    @Entry var bookCatalog: any BookCatalog = LibraryCatalog()
 }

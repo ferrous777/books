@@ -2,9 +2,11 @@
 //!
 //! Lookups the app makes:
 //! - a dictionary form (from word splitting) → entries, via `forms`
-//! - an English word → entries, via the `glosses_fts` full-text index
+//! - an English word → entries, via the `glosses_fts` full-text index (full build only)
 //! - a kanji → readings, meanings, grade, strokes, via `kanji`
+//! - a kanji → common words written with it, via `kanji_words` (app build only)
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -50,8 +52,6 @@ CREATE TABLE senses (
     PRIMARY KEY (entry_id, position)
 );
 
-CREATE VIRTUAL TABLE glosses_fts USING fts5 (gloss, entry_id UNINDEXED, tokenize = 'porter unicode61');
-
 -- Tag codes used in senses and forms, with their descriptions from the JMdict DTD.
 CREATE TABLE tags (code TEXT PRIMARY KEY, description TEXT NOT NULL);
 
@@ -69,6 +69,45 @@ CREATE TABLE kanji (
 );
 "#;
 
+/// The English full-text index. Left out of the app build: the app never searches by English.
+const FTS_SCHEMA: &str = "CREATE VIRTUAL TABLE glosses_fts \
+    USING fts5 (gloss, entry_id UNINDEXED, tokenize = 'porter unicode61');";
+const FTS_INSERT: &str = "INSERT INTO glosses_fts (gloss, entry_id) VALUES (?1, ?2)";
+
+/// The commonest words written with each kanji, most common first, for kanji breakdowns.
+/// Only in the app build. word: the written form that holds the kanji.
+const KANJI_WORDS_SCHEMA: &str = "CREATE TABLE kanji_words (
+    literal   TEXT NOT NULL,
+    position  INTEGER NOT NULL,
+    entry_id  INTEGER NOT NULL REFERENCES entries(id),
+    word      TEXT NOT NULL,
+    PRIMARY KEY (literal, position)
+) WITHOUT ROWID;";
+
+/// How many words are kept for each kanji in `kanji_words`.
+pub const WORDS_PER_KANJI: usize = 6;
+
+/// Which database to build.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Variant {
+    /// Everything, including the English full-text index.
+    #[default]
+    Full,
+    /// The copy bundled in the app: no English full-text index, which the app does not
+    /// use and which is a fifth of the file, plus `kanji_words`, so a kanji's common words
+    /// are a keyed lookup and not a scan of every written form.
+    App,
+}
+
+impl Variant {
+    pub fn name(self) -> &'static str {
+        match self {
+            Variant::Full => "full",
+            Variant::App => "app",
+        }
+    }
+}
+
 fn json(list: &[String]) -> String {
     serde_json::to_string(list).expect("strings serialize")
 }
@@ -79,12 +118,68 @@ fn is_common(priority: &[String]) -> bool {
         .any(|p| matches!(p.as_str(), "ichi1" | "news1" | "spec1" | "spec2" | "gai1"))
 }
 
-/// Builds the database at `path`, replacing any file already there.
+/// Builds the full database at `path`, replacing any file already there.
 pub fn write(
     path: &Path,
     dict: &JmDict,
     kanji: &[Kanji],
     sources: &[(&str, String)],
+) -> Result<()> {
+    write_variant(path, dict, kanji, sources, Variant::Full)
+}
+
+/// A word that could be listed for a kanji: (not common, rank, length, entry id, written
+/// form). Sorting these puts common words first, then the commoner, then the shorter.
+type Candidate = (bool, u32, usize, u32, String);
+
+/// The commonest words written with each kanji that has an entry in `kanji`: for each,
+/// up to `WORDS_PER_KANJI` (entry id, written form), most common first. Only words with a
+/// frequency marker count, so a rare kanji may have none.
+fn kanji_words(dict: &JmDict, kanji: &[Kanji]) -> BTreeMap<String, Vec<(u32, String)>> {
+    let known: HashSet<&str> = kanji.iter().map(|k| k.literal.as_str()).collect();
+    let mut candidates: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+    for e in &dict.entries {
+        let rank = e.rank();
+        if rank >= 99 {
+            continue;
+        }
+        let mut seen: HashSet<char> = HashSet::new();
+        for form in &e.kanji {
+            for ch in form.text.chars() {
+                let mut buffer = [0u8; 4];
+                let literal: &str = ch.encode_utf8(&mut buffer);
+                // The first written form holding the kanji is the one shown.
+                if !known.contains(literal) || !seen.insert(ch) {
+                    continue;
+                }
+                candidates.entry(literal.to_owned()).or_default().push((
+                    !is_common(&form.priority),
+                    rank,
+                    form.text.chars().count(),
+                    e.id,
+                    form.text.clone(),
+                ));
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .map(|(literal, mut words)| {
+            words.sort();
+            words.truncate(WORDS_PER_KANJI);
+            let words = words.into_iter().map(|w| (w.3, w.4)).collect();
+            (literal, words)
+        })
+        .collect()
+}
+
+/// Builds the database at `path`, replacing any file already there.
+pub fn write_variant(
+    path: &Path,
+    dict: &JmDict,
+    kanji: &[Kanji],
+    sources: &[(&str, String)],
+    variant: Variant,
 ) -> Result<()> {
     if path.exists() {
         std::fs::remove_file(path).with_context(|| format!("removing old {}", path.display()))?;
@@ -92,11 +187,16 @@ pub fn write(
     let mut conn = Connection::open(path)?;
     conn.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")?;
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(match variant {
+        Variant::Full => FTS_SCHEMA,
+        Variant::App => KANJI_WORDS_SCHEMA,
+    })?;
 
     let tx = conn.transaction()?;
     {
         let mut meta = tx.prepare("INSERT INTO meta (key, value) VALUES (?1, ?2)")?;
         meta.execute(params!["schema_version", SCHEMA_VERSION.to_string()])?;
+        meta.execute(params!["variant", variant.name()])?;
         meta.execute(params![
             "attribution",
             "This app uses the JMdict and KANJIDIC2 dictionary files. These files are the \
@@ -120,7 +220,11 @@ pub fn write(
             "INSERT INTO senses (entry_id, position, pos, misc, field, dialect, glosses, info, only_kanji, only_reading)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
-        let mut fts = tx.prepare("INSERT INTO glosses_fts (gloss, entry_id) VALUES (?1, ?2)")?;
+        let mut fts = if variant == Variant::Full {
+            Some(tx.prepare(FTS_INSERT)?)
+        } else {
+            None
+        };
 
         for e in &dict.entries {
             entry_stmt.execute(params![e.id, e.rank()])?;
@@ -164,7 +268,9 @@ pub fn write(
                     json(&s.restricted_to_kanji),
                     json(&s.restricted_to_reading),
                 ])?;
-                fts.execute(params![s.glosses.join("; "), e.id])?;
+                if let Some(fts) = fts.as_mut() {
+                    fts.execute(params![s.glosses.join("; "), e.id])?;
+                }
             }
         }
 
@@ -186,10 +292,22 @@ pub fn write(
                 json(&k.meanings)
             ])?;
         }
+
+        if variant == Variant::App {
+            let mut word = tx.prepare(
+                "INSERT INTO kanji_words (literal, position, entry_id, word) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (literal, words) in kanji_words(dict, kanji) {
+                for (position, (entry_id, form)) in words.iter().enumerate() {
+                    word.execute(params![literal, position, entry_id, form])?;
+                }
+            }
+        }
     }
     tx.commit()?;
-    conn.execute_batch(
-        "INSERT INTO glosses_fts (glosses_fts) VALUES ('optimize'); VACUUM; ANALYZE;",
-    )?;
+    if variant == Variant::Full {
+        conn.execute_batch("INSERT INTO glosses_fts (glosses_fts) VALUES ('optimize');")?;
+    }
+    conn.execute_batch("VACUUM; ANALYZE;")?;
     Ok(())
 }

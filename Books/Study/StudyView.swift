@@ -18,16 +18,19 @@ struct StudyView: View {
     private let title: String
     private let text: String
     private let startOffset: Int
+    /// The book's language as a BCP 47 code, where its source says.
+    private let language: String?
     /// Called with the reader's new place when study mode closes.
     private let onClose: (Int) -> Void
 
     init(
-        bookID: String, title: String, text: String, startOffset: Int,
+        bookID: String, title: String, text: String, startOffset: Int, language: String? = nil,
         readAloud: ReadAloudModel, lessons: LessonStore, onClose: @escaping (Int) -> Void
     ) {
         self.title = title
         self.text = text
         self.startOffset = startOffset
+        self.language = language
         self.onClose = onClose
         // Study mode speaks through the voice reading aloud uses, so a reading under way in
         // any window, of any book, stops first and saves its place.
@@ -49,7 +52,7 @@ struct StudyView: View {
                     }
                 }
         }
-        .task { model.load(text: text, at: startOffset) }
+        .task { model.load(text: text, at: startOffset, language: language) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 // The reader may be back from turning Apple Intelligence on in Settings.
@@ -75,8 +78,8 @@ struct StudyView: View {
                 Label("Study mode can't teach this book yet", systemImage: "character.book.closed")
             } description: {
                 Text(model.languageCode.map {
-                    "It explains English for now, and this book looks to be in \(StudyLanguage.name(code: $0))."
-                } ?? "It explains English for now, and this book's language could not be told.")
+                    "It explains English and Japanese for now, and this book looks to be in \(StudyLanguage.name(code: $0))."
+                } ?? "It explains English and Japanese for now, and this book's language could not be told.")
             }
         } else {
             VStack(spacing: 0) {
@@ -90,7 +93,9 @@ struct StudyView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: theme.spacing.stack.loose) {
-                            StudySentenceView(text: model.sentenceText, spokenWord: model.spokenWord)
+                            StudySentenceView(
+                                text: model.sentenceText, spokenWord: model.spokenWord,
+                                languageCode: model.language.rawValue)
                             Divider()
                             explanation
                         }
@@ -126,23 +131,53 @@ struct StudyView: View {
         } else {
             switch model.explanation {
             case .loading:
-                ProgressView("Writing the explanation")
+                ProgressView(model.language == .japanese ? "Writing the translation and grammar lesson" : "Writing the explanation")
                     .font(.body)
                     .frame(maxWidth: .infinity)
                     .accessibilityIdentifier("study.loading")
+                dictionaryNotes
             case .ready(let lesson):
-                LessonView(lesson: lesson, language: model.language)
+                dictionaryProblem
+                LessonView(lesson: lesson, language: model.language, gloss: model.gloss)
                 rejection
             case .unavailable(let reason):
                 problem(
                     title: StudyMessage.title(for: reason),
-                    detail: StudyMessage.detail(for: reason) + " You can still listen to each sentence.",
+                    detail: StudyMessage.detail(for: reason) + " " + (model.gloss == nil
+                        ? "You can still listen to each sentence."
+                        : "You can still listen to each sentence, and its words and kanji are explained from the dictionary."),
                     symbol: "sparkles.slash")
+                dictionaryNotes
             case .failed(let message):
                 problem(title: "This sentence could not be explained", detail: message, symbol: "exclamationmark.triangle")
+                dictionaryNotes
             case nil:
                 EmptyView()
             }
+        }
+    }
+
+    /// For a Japanese sentence, its words and kanji from the dictionary, which need no
+    /// model: shown while the lesson is being written, and when it cannot be.
+    @ViewBuilder
+    private var dictionaryNotes: some View {
+        dictionaryProblem
+        if let gloss = model.gloss {
+            LessonView(lesson: nil, language: model.language, gloss: gloss)
+        }
+    }
+
+    /// Says so when a Japanese book has no dictionary to explain its words from.
+    @ViewBuilder
+    private var dictionaryProblem: some View {
+        if let problem = model.dictionaryProblem {
+            VStack(alignment: .leading, spacing: theme.spacing.stack.tight) {
+                Label("The Japanese dictionary can't be used", systemImage: "character.book.closed")
+                    .studyText(.body.weight(.semibold))
+                Text(StudyMessage.detail(for: problem)).studyText(.body, secondary: true)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("study.dictionaryProblem")
         }
     }
 
@@ -168,7 +203,9 @@ struct StudyView: View {
             .buttonStyle(.kind(.outlined, size: .small, expandsHorizontally: false))
             .accessibilityHint("For when this one is wrong or does not help")
             .accessibilityIdentifier("study.reject")
-            Text("Explanations are written on this device by Apple Intelligence and can be wrong.")
+            Text(model.gloss == nil
+                 ? "Explanations are written on this device by Apple Intelligence and can be wrong."
+                 : "Meanings and kanji notes come from the JMdict and KANJIDIC dictionaries. The translation, the notes marked “here” and the grammar are written on this device by Apple Intelligence and can be wrong.")
                 .studyText(.subheadline, secondary: true)
         }
     }
@@ -272,6 +309,16 @@ enum StudyMessage {
         }
     }
 
+    /// What to tell the reader when the bundled Japanese dictionary cannot be used.
+    static func detail(for problem: JapaneseDictionary.Failure) -> String {
+        switch problem {
+        case .missing:
+            "It is missing from this copy of the app, so the words and kanji of each sentence can't be looked up. Installing the app again should put it back."
+        case .unreadable:
+            "It could not be read, so the words and kanji of each sentence can't be looked up. Installing the app again should put it right."
+        }
+    }
+
     static func detail(for reason: AIAvailability.Reason) -> String {
         switch reason {
         case .deviceNotEligible:
@@ -291,10 +338,14 @@ struct StudySentenceView: View {
     @Environment(\.theme) private var theme
     let text: String
     var spokenWord: Range<Int>?
+    /// The sentence's language as a BCP 47 code, so Japanese is set in Japanese forms of
+    /// the characters it shares with Chinese, and read by VoiceOver as Japanese.
+    var languageCode: String?
 
     var body: some View {
         Text(attributed)
             .font(.system(.title2, design: .serif))
+            .environment(\.locale, languageCode.map(Locale.init(identifier:)) ?? .current)
             .foregroundStyle(theme.colors.text.primary)
             .lineSpacing(6)
             .fixedSize(horizontal: false, vertical: true)
@@ -305,6 +356,9 @@ struct StudySentenceView: View {
 
     private var attributed: AttributedString {
         var attributed = AttributedString(text)
+        if let languageCode {
+            attributed.languageIdentifier = languageCode
+        }
         if let spokenWord,
            let range = Range(NSRange(location: spokenWord.lowerBound, length: spokenWord.count), in: text),
            let lower = AttributedString.Index(range.lowerBound, within: attributed),
@@ -315,35 +369,64 @@ struct StudySentenceView: View {
     }
 }
 
-/// One sentence's explanation: what it says, its hard words, and its grammar. Japanese
-/// lessons also carry readings and characters, which show when a lesson has them.
+/// One sentence's explanation: what it says, its hard words, and its grammar. For a
+/// Japanese sentence the words and kanji come from the dictionary, with the model's notes
+/// on how each word is used here added to them.
 struct LessonView: View {
     @Environment(\.theme) private var theme
-    let lesson: SentenceLesson
+    /// What the model wrote. `nil` when only the dictionary's notes are there to show.
+    let lesson: SentenceLesson?
     let language: TextLanguage
+    /// The dictionary's notes on a Japanese sentence.
+    var gloss: SentenceGloss?
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.spacing.stack.loose) {
-            if !lesson.translation.isEmpty {
+            if let lesson, !lesson.translation.isEmpty {
                 section(language == .english ? "In plain English" : "Translation") {
                     Text(lesson.translation).studyText(.body)
                 }
             }
-            if !lesson.words.isEmpty {
-                section("Words") {
-                    ForEach(Array(lesson.words.enumerated()), id: \.offset) { _, word in
-                        wordNote(word)
+            if let gloss {
+                let merged = Self.rows(for: gloss, lesson: lesson)
+                if !merged.rows.isEmpty || !merged.others.isEmpty {
+                    section("Words") {
+                        ForEach(Array(merged.rows.enumerated()), id: \.offset) { _, row in
+                            dictionaryWord(row)
+                        }
+                        ForEach(Array(merged.others.enumerated()), id: \.offset) { _, word in
+                            wordNote(word)
+                        }
+                    }
+                }
+                let others = Self.charactersOutsideDictionary(gloss: gloss, lesson: lesson)
+                if !gloss.kanji.isEmpty || !others.isEmpty {
+                    section("Kanji") {
+                        ForEach(Array(gloss.kanji.enumerated()), id: \.offset) { _, kanji in
+                            kanjiNote(kanji)
+                        }
+                        ForEach(Array(others.enumerated()), id: \.offset) { _, character in
+                            characterNote(character)
+                        }
+                    }
+                }
+            } else if let lesson {
+                if !lesson.words.isEmpty {
+                    section("Words") {
+                        ForEach(Array(lesson.words.enumerated()), id: \.offset) { _, word in
+                            wordNote(word)
+                        }
+                    }
+                }
+                if !lesson.characters.isEmpty {
+                    section("Characters") {
+                        ForEach(Array(lesson.characters.enumerated()), id: \.offset) { _, character in
+                            characterNote(character)
+                        }
                     }
                 }
             }
-            if !lesson.characters.isEmpty {
-                section("Characters") {
-                    ForEach(Array(lesson.characters.enumerated()), id: \.offset) { _, character in
-                        characterNote(character)
-                    }
-                }
-            }
-            if !lesson.grammar.isEmpty {
+            if let lesson, !lesson.grammar.isEmpty {
                 section("Grammar") {
                     ForEach(Array(lesson.grammar.enumerated()), id: \.offset) { _, point in
                         VStack(alignment: .leading, spacing: theme.spacing.stack.tight) {
@@ -354,12 +437,162 @@ struct LessonView: View {
                     }
                 }
             }
-            if lesson.words.isEmpty, lesson.grammar.isEmpty, lesson.characters.isEmpty {
+            if let lesson, gloss == nil, lesson.words.isEmpty, lesson.grammar.isEmpty, lesson.characters.isEmpty {
                 Text("No hard words or constructions were picked out in this sentence.")
                     .studyText(.subheadline, secondary: true)
             }
         }
-        .accessibilityIdentifier("study.lesson")
+        .accessibilityIdentifier(lesson == nil ? "study.dictionaryNotes" : "study.lesson")
+    }
+
+    // MARK: - Japanese: the dictionary's notes
+
+    /// A word of a Japanese sentence as it is shown: the dictionary's entry, with what
+    /// the model said of the word in this sentence.
+    struct WordRow: Equatable {
+        var heading: String
+        var partOfSpeech: String
+        /// From the dictionary. Empty for a word it lacks.
+        var meanings: [String]
+        /// The model's note on what the word means in this sentence. Empty when it wrote
+        /// none, or nothing beyond the dictionary's meaning.
+        var inContext: String
+        /// The model's note on how the word is conjugated here.
+        var conjugation: String
+    }
+
+    /// Puts the dictionary's words together with the model's notes on the same words.
+    /// The dictionary decides which words are listed and what they mean; a note of the
+    /// model's on a word the dictionary's list lacks is kept, and shown after them.
+    static func rows(for gloss: SentenceGloss, lesson: SentenceLesson?) -> (rows: [WordRow], others: [WordNote]) {
+        var notes = lesson?.words ?? []
+        // What the model said of the words that found their place in the list.
+        var shown = Set<String>()
+        let rows = gloss.words.map { word in
+            let match = notes.firstIndex { $0.surface == word.surface }
+                ?? notes.firstIndex { note in word.entry.map { !note.dictionaryForm.isEmpty && note.dictionaryForm == $0.term } ?? false }
+            let note = match.map { notes.remove(at: $0) }
+            if let note { shown.insert(note.meaning) }
+
+            var heading = word.surface
+            let reading = word.reading.isEmpty && SentenceGloss.containsKanji(word.surface) ? (note?.reading ?? "") : word.reading
+            if !reading.isEmpty, reading != word.surface { heading += " (\(reading))" }
+            if let entry = word.entry, entry.term != word.surface {
+                heading += ", from \(entry.term)"
+                if !entry.reading.isEmpty { heading += " (\(entry.reading))" }
+            }
+            let meanings = word.entry?.meanings ?? []
+            let said = note?.meaning.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let repeats = Self.repeats(said, meanings)
+            return WordRow(
+                heading: heading,
+                partOfSpeech: word.entry.map(\.partOfSpeech) ?? note?.partOfSpeech ?? "",
+                meanings: meanings,
+                inContext: repeats ? "" : said,
+                conjugation: note?.conjugation.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        }
+        // A word that comes twice in the sentence is listed once; the model's second note
+        // on it is shown only if it says something the first did not.
+        let listed = Set(gloss.words.map(\.surface))
+        let others = notes.filter { note in
+            guard listed.contains(note.surface) else { return true }
+            let entry = gloss.words.first { $0.surface == note.surface }?.entry
+            return !shown.contains(note.meaning) && !repeats(note.meaning, entry?.meanings ?? [])
+        }
+        return (rows, others)
+    }
+
+    /// True when what the model said a word means is only the dictionary's meanings again,
+    /// whole or in part: the model is given them, and often hands them back.
+    static func repeats(_ said: String, _ meanings: [String]) -> Bool {
+        let parts = said.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+        let known = Set(meanings.map { $0.lowercased() })
+        return parts.allSatisfy(known.contains)
+    }
+
+    /// The model's notes on characters the dictionary has nothing on. Where the
+    /// dictionary has the kanji, its entry is the one shown.
+    static func charactersOutsideDictionary(gloss: SentenceGloss, lesson: SentenceLesson?) -> [CharacterNote] {
+        let known = Set(gloss.kanji.map(\.literal))
+        return (lesson?.characters ?? []).filter { !known.contains($0.character) }
+    }
+
+    private func dictionaryWord(_ row: WordRow) -> some View {
+        VStack(alignment: .leading, spacing: theme.spacing.stack.tight) {
+            Text(row.heading)
+                .font(.system(.body, design: .serif).weight(.semibold))
+                .foregroundStyle(theme.colors.text.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(\.locale, Locale(identifier: "ja"))
+            if !row.partOfSpeech.isEmpty {
+                Text(row.partOfSpeech).studyText(.subheadline, secondary: true)
+            }
+            if row.meanings.isEmpty, row.inContext.isEmpty {
+                Text("Not in the dictionary. It may be a name.").studyText(.body, secondary: true)
+            } else if !row.meanings.isEmpty {
+                Text(row.meanings.joined(separator: "; ")).studyText(.body)
+            }
+            if !row.inContext.isEmpty {
+                Text("Here: \(row.inContext)").studyText(.body)
+            }
+            if !row.conjugation.isEmpty {
+                Text(row.conjugation).studyText(.subheadline, secondary: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func kanjiNote(_ kanji: KanjiDetail) -> some View {
+        VStack(alignment: .leading, spacing: theme.spacing.stack.tight) {
+            HStack(alignment: .firstTextBaseline, spacing: theme.spacing.stack.regular) {
+                Text(kanji.literal)
+                    .font(.system(.title, design: .serif))
+                    .foregroundStyle(theme.colors.text.primary)
+                    .environment(\.locale, Locale(identifier: "ja"))
+                Text(kanji.meanings.joined(separator: ", ")).studyText(.body.weight(.semibold))
+            }
+            if !kanji.onReadings.isEmpty {
+                Text("On: \(kanji.onReadings.joined(separator: "、"))").studyText(.subheadline, secondary: true)
+            }
+            if !kanji.kunReadings.isEmpty {
+                Text("Kun: \(kanji.kunReadings.joined(separator: "、"))").studyText(.subheadline, secondary: true)
+            }
+            if let facts = Self.facts(about: kanji) {
+                Text(facts).studyText(.subheadline, secondary: true)
+            }
+            ForEach(Array(kanji.commonWords.enumerated()), id: \.offset) { _, word in
+                Text(Self.line(for: word)).studyText(.subheadline)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// When a kanji is taught, how many strokes it has and its test level, as far as the
+    /// dictionary knows them.
+    static func facts(about kanji: KanjiDetail) -> String? {
+        var facts: [String] = []
+        switch kanji.grade {
+        case .some(1...6): facts.append("Taught in year \(kanji.grade ?? 0)")
+        case .some(8): facts.append("Taught in secondary school")
+        case .some(9), .some(10): facts.append("Used in names")
+        default: break
+        }
+        if let strokes = kanji.strokes {
+            facts.append(strokes == 1 ? "1 stroke" : "\(strokes) strokes")
+        }
+        if let level = kanji.jlpt {
+            // KANJIDIC records the test's four levels as they were before 2010.
+            facts.append("JLPT level \(level) of the old four")
+        }
+        return facts.isEmpty ? nil : facts.joined(separator: " · ")
+    }
+
+    /// A common word using a kanji, as "先輩 (せんぱい): senior".
+    static func line(for word: KanjiDetail.Word) -> String {
+        var line = word.word
+        if !word.reading.isEmpty { line += " (\(word.reading))" }
+        if !word.meaning.isEmpty { line += ": \(word.meaning)" }
+        return line
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {

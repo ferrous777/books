@@ -54,6 +54,7 @@ enum BookText {
         switch source {
         case .gutenberg: reflowed(strippingGutenbergBoilerplate(raw))
         case .internetArchive: reflowed(raw)
+        case .aozora: AozoraText.parse(raw).text
         }
     }
 }
