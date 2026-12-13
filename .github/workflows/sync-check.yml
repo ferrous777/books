@@ -30,7 +30,7 @@ jobs:
               ]
           )
           SWIFT
-          cp Books/Library/{Book,BookCatalog,BookText,LibraryStore}.swift Books/Sync/KeyValueSync.swift "$P/Sources/Books/"
+          cp Books/Library/{Book,BookCatalog,BookText,LibraryStore,CatalogSearch}.swift Books/Sync/KeyValueSync.swift "$P/Sources/Books/"
           python3 - "$P/Tests/BooksTests/LibraryTests.swift" <<'PY'
           import sys
           s = open("BooksTests/BooksTests.swift").read()
