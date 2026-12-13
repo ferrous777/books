@@ -8,8 +8,8 @@ import SpeechKit
 
 /// Which languages study mode teaches, and who teaches each.
 enum StudyLanguage {
-    /// English for now. Japanese joins once its dictionary and its lesson layout are in.
-    static let supported: Set<TextLanguage> = [.english]
+    /// English, for a reader at home in it, and Japanese, for a learner.
+    static let supported: Set<TextLanguage> = [.english, .japanese]
 
     /// The language a book is written in, as a BCP 47 code such as "en" or "fr". `nil` when
     /// it cannot be told. Any language is recognised, not only those study mode teaches, so
@@ -45,13 +45,22 @@ enum StudyLanguage {
         Locale.current.localizedString(forLanguageCode: code) ?? code
     }
 
-    /// The teacher for a language. Japanese will pass its dictionary here.
+    /// The teacher for a language. The Japanese teacher is given dictionary meanings,
+    /// which it is told to prefer over its own; without them it still teaches, from what
+    /// the model knows.
     ///
     /// AIKit's own cache is off: `LessonStore` is what keeps explanations, and with the cache
     /// on, asking for a new explanation of a sentence would return the old one.
     @MainActor
-    static func teacher(for language: TextLanguage) -> SentenceTeacher {
-        SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 60))
+    static func teacher(for language: TextLanguage, dictionary: (any DictionaryLookup)?) -> SentenceTeacher {
+        switch language {
+        case .english:
+            SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 60))
+        case .japanese:
+            // A Japanese lesson covers every word and kanji, so it takes longer to write.
+            SentenceTeacher(
+                language: language, client: AIClient(cache: nil, timeout: 120), dictionary: dictionary)
+        }
     }
 }
 
@@ -92,6 +101,13 @@ final class StudyModel {
     /// False for a book in a language study mode does not teach.
     private(set) var isLanguageSupported = false
     private(set) var canGoBack = false
+    /// For a Japanese sentence, what the dictionary says of its words and kanji. It needs
+    /// no model, so it is there as soon as the sentence is. `nil` in other languages, and
+    /// when the dictionary cannot be read.
+    private(set) var gloss: SentenceGloss?
+    /// Why there are no dictionary notes for a Japanese book, when the app's dictionary
+    /// is missing or cannot be read.
+    private(set) var dictionaryProblem: JapaneseDictionary.Failure?
 
     /// True when the reader has moved past the last sentence.
     var isAtEnd: Bool { isLoaded && isLanguageSupported && sentence == nil }
@@ -109,7 +125,11 @@ final class StudyModel {
     @ObservationIgnored private let store: LessonStore
     /// Stops whatever else is using the voice, before study mode speaks.
     @ObservationIgnored private let stopOtherSpeech: @MainActor () -> Void
-    @ObservationIgnored private let makeTeacher: @MainActor (TextLanguage) -> SentenceTeacher
+    @ObservationIgnored private let makeTeacher: @MainActor (TextLanguage, (any DictionaryLookup)?) -> SentenceTeacher
+    /// The dictionary's words for the sentence being taught, which the Japanese teacher
+    /// is given to go by.
+    @ObservationIgnored private var hints: SentenceHints?
+    @ObservationIgnored private let dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure>
     @ObservationIgnored private var teacher: SentenceTeacher?
     @ObservationIgnored private var study: StudyText?
     @ObservationIgnored private var startOffset = 0
@@ -133,12 +153,16 @@ final class StudyModel {
     /// - Parameters:
     ///   - stopOtherSpeech: Stops anything else speaking through the same speaker, such as
     ///     a book being read aloud in another window. Called before study mode speaks.
-    ///   - teacher: Makes the teacher for the book's language.
+    ///   - teacher: Makes the teacher for the book's language, given the dictionary
+    ///     meanings to teach from when the language has a dictionary.
+    ///   - dictionary: The Japanese dictionary, or why it cannot be used.
     init(
         bookID: String, speaker: Speaker, store: LessonStore,
         stopOtherSpeech: @escaping @MainActor () -> Void = {},
-        teacher: @escaping @MainActor (TextLanguage) -> SentenceTeacher = StudyLanguage.teacher(for:)
+        teacher: @escaping @MainActor (TextLanguage, (any DictionaryLookup)?) -> SentenceTeacher = StudyLanguage.teacher(for:dictionary:),
+        dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.bundled
     ) {
+        self.dictionary = dictionary
         self.bookID = bookID
         self.speaker = speaker
         self.store = store
@@ -146,17 +170,40 @@ final class StudyModel {
         makeTeacher = teacher
     }
 
+    /// With a teacher that takes no dictionary.
+    convenience init(
+        bookID: String, speaker: Speaker, store: LessonStore,
+        stopOtherSpeech: @escaping @MainActor () -> Void = {},
+        teacher: @escaping @MainActor (TextLanguage) -> SentenceTeacher,
+        dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.bundled
+    ) {
+        self.init(
+            bookID: bookID, speaker: speaker, store: store, stopOtherSpeech: stopOtherSpeech,
+            teacher: { language, _ in teacher(language) }, dictionary: dictionary)
+    }
+
     /// Opens a book at the sentence that holds a text offset, and reads it aloud.
-    func load(text: String, at offset: Int) {
+    /// - Parameter language: The book's language as a BCP 47 code, where its source says.
+    ///   Otherwise it is worked out from the text.
+    func load(text: String, at offset: Int, language declared: String? = nil) {
         startOffset = offset
-        let study = StudyText(text)
+        languageCode = declared ?? StudyLanguage.code(of: text, near: offset)
+        let study = StudyText(text, language: languageCode)
         self.study = study
-        languageCode = StudyLanguage.code(of: text, near: offset)
         isLoaded = true
         guard let language = StudyLanguage.teachable(code: languageCode) else { return }
         self.language = language
         isLanguageSupported = true
-        teacher = makeTeacher(language)
+        if language == .japanese {
+            switch dictionary {
+            case .success(let dictionary):
+                hints = SentenceHints(dictionary: dictionary)
+            case .failure(let problem):
+                dictionaryProblem = problem
+                Self.log.error("The Japanese dictionary cannot be used: \(String(describing: problem))")
+            }
+        }
+        teacher = makeTeacher(language, hints)
 
         let events = speaker.events()
         listener = Task { [weak self] in
@@ -193,6 +240,10 @@ final class StudyModel {
         rejection = nil
         self.sentence = sentence
         sentenceText = sentence.map { study.string(in: $0) } ?? ""
+        gloss = nil
+        if language == .japanese, sentence != nil, case .success(let dictionary) = dictionary {
+            gloss = SentenceGloss.make(for: sentenceText, dictionary: dictionary)
+        }
         hasHeard = false
         let length = study.text.utf16.count
         canGoBack = study.sentence(before: sentence ?? length..<length) != nil
@@ -215,7 +266,7 @@ final class StudyModel {
         // A voice can only take so much at once, so a long sentence goes in pieces, as it
         // does when reading aloud.
         let pieces = ReadAloudModel.pieces(
-            of: sentence, in: study.text as NSString, limit: ReadAloudModel.defaultPieceLimit)
+            of: sentence, in: study.text as NSString, limit: ReadAloudModel.pieceLimit(for: language.rawValue))
         for (index, piece) in pieces.enumerated() {
             let text = study.string(in: piece)
             let id = index == 0
@@ -328,6 +379,7 @@ final class StudyModel {
         }
         self.rejection = rejection
         explanation = .loading
+        hints?.use(gloss)
         let context = Self.context(surrounding: study.context(for: sentence), rejection: rejection)
         let request = UUID()
         wantedRequest = request

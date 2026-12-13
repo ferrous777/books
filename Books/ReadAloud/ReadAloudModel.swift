@@ -49,6 +49,7 @@ final class ReadAloudModel {
     @ObservationIgnored private let session: PlaybackSession
     @ObservationIgnored private var text = ""
     @ObservationIgnored private var language = "en"
+    @ObservationIgnored private var isJapanese = false
     @ObservationIgnored private var paragraphs: [Range<Int>] = []
     /// Index of the next paragraph to split into sentences.
     @ObservationIgnored private var nextParagraph = 0
@@ -80,6 +81,26 @@ final class ReadAloudModel {
     /// Short enough for a neural voice, which takes about 510 sounds at once: roughly one
     /// per letter in English, more in Japanese. A failure halves it.
     static let defaultPieceLimit = 240
+    /// A kana is a sound or two and a kanji often more, so Japanese goes in shorter pieces.
+    static let japanesePieceLimit = 120
+
+    static func pieceLimit(for language: String) -> Int {
+        JapaneseText.isJapanese(code: language) ? japanesePieceLimit : defaultPieceLimit
+    }
+
+    /// A range of Japanese text widened to the whole words it touches.
+    static func wholeWords(covering range: Range<Int>, in string: NSString) -> Range<Int> {
+        guard !range.isEmpty, range.upperBound <= string.length,
+              let first = JapaneseText.wordRange(at: range.lowerBound, in: string), first.lowerBound < range.upperBound else {
+            return range
+        }
+        var covered = first
+        while covered.upperBound < range.upperBound,
+              let next = JapaneseText.wordRange(at: covered.upperBound, in: string), next.lowerBound < range.upperBound {
+            covered = covered.lowerBound..<next.upperBound
+        }
+        return covered
+    }
     static let minimumPieceLimit = 40
     /// Times one place may fail before the reading stops.
     private static let failuresBeforeStopping = 3
@@ -105,7 +126,7 @@ final class ReadAloudModel {
         // The speaker has one user at a time. Anything else speaking through it, such as
         // study mode in another window, gives way, and hears of it as a cancellation.
         speaker.stop()
-        pieceLimit = Self.defaultPieceLimit
+        pieceLimit = Self.pieceLimit(for: language)
         failures = [:]
         paceVoice = nil
         charactersPerSecond = Self.typicalCharactersPerSecond
@@ -114,6 +135,7 @@ final class ReadAloudModel {
         self.bookID = bookID
         self.text = text
         self.language = language
+        isJapanese = JapaneseText.isJapanese(code: language)
         self.offset = offset
         paragraphs = Self.paragraphs(in: text)
         guard paragraphs.contains(where: { $0.upperBound > offset }) else {
@@ -180,7 +202,7 @@ final class ReadAloudModel {
     /// sentences after it.
     private func queue(from offset: Int) {
         guard let index = paragraphs.firstIndex(where: { $0.upperBound > offset }) else { return }
-        waitingSentences = Self.pieces(in: text, range: paragraphs[index], limit: pieceLimit).filter { $0.upperBound > offset }
+        waitingSentences = Self.pieces(in: text, range: paragraphs[index], limit: pieceLimit, language: language).filter { $0.upperBound > offset }
         nextParagraph = index + 1
         sentenceRange = waitingSentences.first
         fillQueue(from: offset)
@@ -193,7 +215,7 @@ final class ReadAloudModel {
         while isActive, queued.count < 1 + Self.lookahead {
             if waitingSentences.isEmpty {
                 guard nextParagraph < paragraphs.count else { return }
-                waitingSentences = Self.pieces(in: text, range: paragraphs[nextParagraph], limit: pieceLimit)
+                waitingSentences = Self.pieces(in: text, range: paragraphs[nextParagraph], limit: pieceLimit, language: language)
                 nextParagraph += 1
                 continue
             }
@@ -272,7 +294,10 @@ final class ReadAloudModel {
             move(to: start)
         case .willSpeak(let id, let range):
             guard let start = queued[id]?.range.lowerBound else { return }
-            wordRange = (start + range.lowerBound)..<(start + range.upperBound)
+            let spoken = (start + range.lowerBound)..<(start + range.upperBound)
+            // A Japanese voice reports stretches of its own choosing; the page marks whole
+            // words, the same ones a tap finds.
+            wordRange = isJapanese ? Self.wholeWords(covering: spoken, in: text as NSString) : spoken
             move(to: start + range.lowerBound)
         case .finished(let id):
             guard let piece = queued.removeValue(forKey: id) else { return }
@@ -378,6 +403,13 @@ final class ReadAloudModel {
         return ranges
     }
 
+    /// The sentences of part of a book in a language. Japanese is split by its own marks;
+    /// see `JapaneseText.sentences`.
+    static func sentences(in text: String, range: Range<Int>, language: String?) -> [Range<Int>] {
+        guard JapaneseText.isJapanese(code: language) else { return sentences(in: text, range: range) }
+        return JapaneseText.sentences(in: text as NSString, range: range)
+    }
+
     /// The UTF-16 range of each sentence in part of a text, without the space after it.
     /// A part with no sentence to find is returned whole.
     static func sentences(in text: String, range: Range<Int>) -> [Range<Int>] {
@@ -402,9 +434,9 @@ final class ReadAloudModel {
 
     /// The sentences of part of a text, with any sentence longer than the limit split into
     /// pieces that are not.
-    static func pieces(in text: String, range: Range<Int>, limit: Int) -> [Range<Int>] {
+    static func pieces(in text: String, range: Range<Int>, limit: Int, language: String? = nil) -> [Range<Int>] {
         let string = text as NSString
-        return sentences(in: text, range: range).flatMap { pieces(of: $0, in: string, limit: limit) }
+        return sentences(in: text, range: range, language: language).flatMap { pieces(of: $0, in: string, limit: limit) }
     }
 
     /// Splits a long sentence where a reader would pause: after a semicolon, colon or dash,

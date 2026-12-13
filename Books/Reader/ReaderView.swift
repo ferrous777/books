@@ -11,6 +11,8 @@ struct ReaderView: View {
     @Environment(ReadAloudModel.self) private var readAloud
     @Environment(\.lessonStore) private var lessons
     @AppStorage("reader.fontSize") private var fontSize = 19.0
+    @AppStorage("reader.furigana") private var showsFurigana = true
+    @AppStorage("reader.vertical") private var prefersVertical = false
     @State private var model: ReaderModel
     @State private var turnsForward = true
     @State private var isFocusing = false
@@ -29,7 +31,7 @@ struct ReaderView: View {
             let layout = SpreadLayout(container: proxy.size, margin: theme.spacing.inset.spacious)
             content(layout)
                 .onChange(of: layout, initial: true) { _, layout in apply(layout) }
-                .onChange(of: fontSize) { _, _ in apply(layout) }
+                .onChange(of: style) { _, _ in apply(layout) }
         }
         .background(theme.colors.background.canvas)
         .navigationTitle(book.title)
@@ -39,14 +41,14 @@ struct ReaderView: View {
         .onDisappear { if isReadingAloud { readAloud.stop() } }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .fullScreenCover(isPresented: $isFocusing) {
-            FocusView(title: book.title, text: model.text, startOffset: model.startOffset) { offset in
+            FocusView(title: book.title, text: model.text, startOffset: model.startOffset, language: model.language) { offset in
                 model.moveCursor(to: offset)
             }
         }
         .fullScreenCover(isPresented: $isStudying) {
             StudyView(
                 bookID: book.id, title: book.title, text: model.text, startOffset: model.startOffset,
-                readAloud: readAloud, lessons: lessons
+                language: book.language, readAloud: readAloud, lessons: lessons
             ) { offset in
                 model.moveCursor(to: offset)
             }
@@ -80,10 +82,11 @@ struct ReaderView: View {
     /// it. To turn the page, swipe, tap a margin or use the arrows.
     private func pager(_ layout: SpreadLayout) -> some View {
         HStack(spacing: layout.gutter) {
-            ForEach(model.pageIndexes(inSpread: model.spread), id: \.self) { page in
+            ForEach(pagesLeftToRight, id: \.self) { page in
                 PageTextView(
                     text: model.text(onPage: page),
-                    style: PageStyle(fontSize: fontSize),
+                    ruby: model.ruby(onPage: page),
+                    style: style,
                     color: theme.colors.text.primary,
                     highlight: model.range(highlight, onPage: page),
                     spokenWord: model.range(readAloud.wordRange(in: book.id), onPage: page),
@@ -94,19 +97,23 @@ struct ReaderView: View {
         .padding(.horizontal, layout.margin)
         .frame(width: layout.container.width, height: layout.pagerHeight, alignment: .topLeading)
         .id(model.spread)
-        .transition(.push(from: turnsForward ? .trailing : .leading))
+        .transition(.push(from: turnsForward == isVertical ? .leading : .trailing))
         .contentShape(Rectangle())
         .onTapGesture { location in
             if let word = word(at: location, layout) {
                 select(word)
             } else {
-                turn(by: location.x < layout.container.width / 3 ? -1 : 1)
+                // The margin the reading came from goes back; the rest of the page goes on.
+                let third = layout.container.width / 3
+                let isBack = isVertical ? location.x > third * 2 : location.x < third
+                turn(by: isBack ? -1 : 1)
             }
         }
         .gesture(
             DragGesture(minimumDistance: 30).onEnded { drag in
                 guard abs(drag.translation.width) > abs(drag.translation.height) else { return }
-                turn(by: drag.translation.width < 0 ? 1 : -1)
+                // The page follows the finger: a vertical book's next page is to the left.
+                turn(by: (drag.translation.width < 0) == isVertical ? -1 : 1)
             }
         )
         .clipped()
@@ -119,9 +126,29 @@ struct ReaderView: View {
         isReadingAloud ? readAloud.sentenceRange(in: book.id) : model.cursor
     }
 
+    /// How this book's pages are set: Japanese books in their own way, with the reader's
+    /// choice of furigana and of vertical writing.
+    private var style: PageStyle {
+        PageStyle(
+            fontSize: fontSize, script: PageStyle.script(forLanguage: model.language),
+            isVertical: isVertical, showsFurigana: showsFurigana)
+    }
+
+    /// True when the book is set in vertical writing, which only Japanese books can be.
+    /// Its pages then run from right to left, and turn the other way.
+    private var isVertical: Bool {
+        model.isJapanese && prefersVertical
+    }
+
+    /// The pages of the spread as they sit on screen. A vertical book starts on the right.
+    private var pagesLeftToRight: [Int] {
+        let pages = model.pageIndexes(inSpread: model.spread)
+        return isVertical ? pages.reversed() : pages
+    }
+
     /// The word under a point in the pager.
     private func word(at location: CGPoint, _ layout: SpreadLayout) -> Range<Int>? {
-        for (column, page) in model.pageIndexes(inSpread: model.spread).enumerated() {
+        for (column, page) in pagesLeftToRight.enumerated() {
             let origin = layout.margin + CGFloat(column) * (layout.pageSize.width + layout.gutter)
             let point = CGPoint(x: location.x - origin, y: location.y)
             if CGRect(origin: .zero, size: layout.pageSize).contains(point) {
@@ -183,7 +210,7 @@ struct ReaderView: View {
             .keyboardShortcut("s", modifiers: [.command, .shift])
             .disabled(model.state != .ready)
             // In a menu, so the book's title keeps its room on an iPhone.
-            Menu("Text size", systemImage: "textformat.size") {
+            Menu(model.isJapanese ? "Text size and layout" : "Text size", systemImage: "textformat.size") {
                 Button("Larger text", systemImage: "textformat.size.larger") {
                     fontSize = min(PageStyle.fontSizes.upperBound, fontSize + 1)
                 }
@@ -192,12 +219,18 @@ struct ReaderView: View {
                     fontSize = max(PageStyle.fontSizes.lowerBound, fontSize - 1)
                 }
                 .keyboardShortcut("-", modifiers: .command)
+                if model.isJapanese {
+                    Divider()
+                    Toggle("Furigana", systemImage: "textformat.superscript", isOn: $showsFurigana)
+                        .accessibilityHint("Shows the readings printed beside kanji")
+                    Toggle("Vertical text", systemImage: "text.justify.trailing", isOn: $prefersVertical)
+                        .accessibilityHint("Sets the page in columns read from top to bottom, right to left")
+                }
             }
         }
         ToolbarItemGroup(placement: .bottomBar) {
-            Button("Previous page", systemImage: "chevron.left") { turn(by: -1) }
-                .keyboardShortcut(.leftArrow, modifiers: [])
-                .disabled(model.spread == 0)
+            // The arrows point the way the pages lie: in a vertical book, on to the left.
+            pageButton(forward: isVertical, symbol: "chevron.left", key: .leftArrow)
             Spacer()
             if isReadingAloud {
                 Button(readAloud.isPlaying ? "Pause reading" : "Resume reading",
@@ -209,10 +242,19 @@ struct ReaderView: View {
                 Button("Voice and speed", systemImage: "person.wave.2") { isChoosingVoice = true }
                 Spacer()
             }
-            Button("Next page", systemImage: "chevron.right") { turn(by: 1) }
-                .keyboardShortcut(.rightArrow, modifiers: [])
-                .disabled(model.spread >= model.spreadCount - 1)
+            pageButton(forward: !isVertical, symbol: "chevron.right", key: .rightArrow)
         }
+    }
+
+    private func pageButton(forward: Bool, symbol: String, key: KeyEquivalent) -> some View {
+        Button(forward ? "Next page" : "Previous page", systemImage: symbol) { turn(by: forward ? 1 : -1) }
+            .keyboardShortcut(key, modifiers: [])
+            .disabled(forward ? model.spread >= model.spreadCount - 1 : model.spread == 0)
+    }
+
+    /// The language the voice reads in: the book's, or English when it cannot be told.
+    private var speechLanguage: String {
+        model.language ?? "en"
     }
 
     /// True while this window's book is the one being read aloud.
@@ -226,7 +268,8 @@ struct ReaderView: View {
             return
         }
         readAloud.start(
-            bookID: book.id, text: model.text, at: model.startOffset, title: book.title, author: book.author,
+            bookID: book.id, text: model.text, at: model.startOffset, language: speechLanguage,
+            title: book.title, author: book.author,
             onMove: { [model] offset, jumped in
                 withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset, allowingBack: jumped) }
             },
@@ -238,7 +281,7 @@ struct ReaderView: View {
         NavigationStack {
             Form {
                 VoicePicker(
-                    "Voice", language: "en", preferences: readAloud.speaker.preferences,
+                    "Voice", language: speechLanguage, preferences: readAloud.speaker.preferences,
                     catalog: readAloud.speaker.catalog)
                 Section("Speed") {
                     SpeechRateSlider(preferences: readAloud.speaker.preferences)
@@ -260,8 +303,7 @@ struct ReaderView: View {
     }
 
     private func apply(_ layout: SpreadLayout) {
-        model.setLayout(
-            style: PageStyle(fontSize: fontSize), pageSize: layout.pageSize, pagesPerSpread: layout.pagesPerSpread)
+        model.setLayout(style: style, pageSize: layout.pageSize, pagesPerSpread: layout.pagesPerSpread)
     }
 }
 

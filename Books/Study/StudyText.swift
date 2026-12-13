@@ -6,11 +6,14 @@ import Foundation
 @MainActor
 struct StudyText {
     let text: String
+    /// The book's language as a BCP 47 code, which decides how sentences are found.
+    let language: String?
     /// The UTF-16 range of each paragraph.
     let paragraphs: [Range<Int>]
 
-    init(_ text: String) {
+    init(_ text: String, language: String? = nil) {
         self.text = text
+        self.language = language
         paragraphs = ReadAloudModel.paragraphs(in: text)
     }
 
@@ -51,13 +54,17 @@ struct StudyText {
     /// How much text either side of a sentence the model is shown. The on-device model's
     /// window is small, and a little is enough to settle what a word means.
     static let contextLength = 400
+    /// Japanese packs more into each character, and its lesson is longer, with every word
+    /// and kanji in it, so less of the model's small window can go on what surrounds.
+    static let japaneseContextLength = 80
 
     /// The text around a sentence, with the sentence in square brackets, for the model to
     /// settle its meaning with. `nil` when the sentence is all there is.
     func context(for sentence: Range<Int>) -> String? {
         let string = text as NSString
-        let start = string.rangeOfComposedCharacterSequence(at: max(sentence.lowerBound - Self.contextLength, 0)).location
-        let limit = min(sentence.upperBound + Self.contextLength, string.length)
+        let reach = JapaneseText.isJapanese(code: language) ? Self.japaneseContextLength : Self.contextLength
+        let start = string.rangeOfComposedCharacterSequence(at: max(sentence.lowerBound - reach, 0)).location
+        let limit = min(sentence.upperBound + reach, string.length)
         let end = limit < string.length ? string.rangeOfComposedCharacterSequence(at: limit).location : limit
         let before = Self.flattened(string.substring(with: NSRange(location: start, length: sentence.lowerBound - start)))
         let after = Self.flattened(string.substring(with: NSRange(location: sentence.upperBound, length: end - sentence.upperBound)))
@@ -73,6 +80,6 @@ struct StudyText {
     }
 
     private func sentences(inParagraph index: Int) -> [Range<Int>] {
-        ReadAloudModel.sentences(in: text, range: paragraphs[index])
+        ReadAloudModel.sentences(in: text, range: paragraphs[index], language: language)
     }
 }
