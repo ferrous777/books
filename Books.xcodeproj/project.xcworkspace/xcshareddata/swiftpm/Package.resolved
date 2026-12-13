@@ -1,6 +1,15 @@
 {
-  "originHash" : "18ad538aaeebead04c29576432cdd219b3946e68891d701249b66be45bb2afd7",
+  "originHash" : "974ba71dabfdacfee4c9327a5d1377f32525cd99916a233c03d6cb02e4570624",
   "pins" : [
+    {
+      "identity" : "aikit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ferrous777/AIKit.git",
+      "state" : {
+        "revision" : "b71b2569e15bbb1355e9a9d799f401ab4f7e29a8",
+        "version" : "2.0.0"
+      }
+    },
     {
       "identity" : "mlx-swift",
       "kind" : "remoteSourceControl",
