@@ -1,15 +1,15 @@
 # books
 
-An iPhone and iPad e-reader for public-domain books. It finds books through Open Library, downloads their text from Project Gutenberg or the Internet Archive, and keeps your library and your place in each book in step across your devices.
-
-Planned next: Japanese, in the reader and in study mode.
+An iPhone and iPad e-reader for public-domain books, in English and in Japanese. It finds books through Open Library and Aozora Bunko, downloads their text from Project Gutenberg, the Internet Archive or Aozora Bunko, and keeps your library and your place in each book in step across your devices.
 
 ## What works today
 
 - **Library:** search Open Library for public-domain books and add them. Text comes from Project Gutenberg when the book is there, because it is proofread, and from the Internet Archive's scans otherwise. Text is stored on the device.
+- **Japanese books:** the same search finds the works of Aozora Bunko (青空文庫), typed in kanji, kana or Latin letters ("夏目漱石", "こころ", "kokoro"); each result says where its text comes from. Aozora's catalogue is downloaded once, kept on the device and refreshed monthly, and only works out of copyright are listed. A Japanese book is set in a Mincho face on evenly spaced lines, with the furigana of its source above the kanji, and can be set vertically: columns from right to left, pages turning the other way. Furigana and vertical text are in the reader's text menu. Words are found with Apple's NaturalLanguage framework, so a tap marks one word, focus mode shows a word at a time with its speed counted in characters, and reading aloud uses a Japanese voice and marks whole words.
 - **Reader:** pages sized to the screen, in a serif face, with adjustable type size. Swipe, tap a margin, or use the arrow keys to turn. Tap a word to put the cursor on it: the word is highlighted, and reading aloud, focus mode and study mode start from it. Your place is saved as you read.
 - **Focus mode:** one word, or a phrase of up to four, at a time in the middle of the screen, from 100 to 900 words a minute. Speed and phrase length change while it plays; it pauses a little at commas and sentence ends, and hands its place back to the reader when closed.
 - **Read aloud:** reads from the cursor, or the top of the page, a sentence at a time. It highlights the sentence being spoken, marks each word within it when the voice reports them, and turns the page itself. Tap a word while it reads and it carries on from there. It carries on with the screen locked, with play, pause and skip on the lock screen and headphones, and pauses for phone calls. Voice and speed are adjustable.
+- **Study mode in Japanese:** each sentence is read aloud, then explained for a learner: every word with its reading, dictionary form and meanings, every kanji with its meanings, on and kun readings, school year, stroke count, old JLPT level and a few common words that use it, then a translation and a short lesson on the sentence's grammar. Words and kanji come from the bundled JMdict and KANJIDIC2 dictionary, so they are there without Apple Intelligence; the translation, the grammar lesson and the notes marked "here" are written on the device by Apple Intelligence, which is given the dictionary's meanings to go by.
 - **Study mode:** for English books, one sentence at a time. It reads the sentence aloud, then explains it: the sentence in plain English, its hard or old-fashioned words, and the constructions that make it hard to follow. It stays on the sentence until you move on; you can hear it again or go back a sentence, and it hands its place back to the reader when closed. Explanations are written on the device by Apple Intelligence, so they need a device that has it turned on; without it, study mode says so and still reads each sentence. Each explanation is written once and saved on the device for the next time you meet the sentence. If one is wrong or unhelpful, ask for another, with a note of what was wrong if you like.
 - **Training:** five speed-reading exercises on a passage from the book you are reading: follow a pacer, read in groups of three words, read with passed words hidden so there is no going back, catch words flashed either side of a dot, and a timed reading with fill-the-gap questions. Progress shows your measured speed, speed adjusted for understanding, and a daily streak.
 - **iPhone and iPad:** on iPhone the library and reader are separate screens. On iPad the library is a sidebar beside the reader, the reader shows two pages side by side when it is wide enough in landscape, and each window opens its own book.
@@ -17,26 +17,53 @@ Planned next: Japanese, in the reader and in study mode.
 
 ## Build
 
-Open `Books.xcodeproj` in Xcode 27 and run the `Books` scheme. It needs iOS 26 or later and depends on [SwiftUIKit](https://github.com/ferrous777/SwiftUIKit) for its theme, [SpeechKit](https://github.com/ferrous777/SpeechKit) for speech and [AIKit](https://github.com/ferrous777/AIKit) for study mode's explanations. SpeechKit stores large files with Git LFS, so install `git-lfs` first; it also bundles a 330 MB neural voice model, which the app does not use yet.
+Install `git-lfs` before cloning (`brew install git-lfs`, then `git lfs install`): the Japanese dictionary, `Books/Resources/dictionary.sqlite` (71.5 MB), is stored with Git LFS, and so are files in SpeechKit. Without it the clone holds a small pointer file in the dictionary's place; the app then says the dictionary cannot be read, and `git lfs pull` fetches it.
+
+Open `Books.xcodeproj` in Xcode 27 and run the `Books` scheme. It needs iOS 26 or later and depends on [SwiftUIKit](https://github.com/ferrous777/SwiftUIKit) for its theme, [SpeechKit](https://github.com/ferrous777/SpeechKit) for speech and [AIKit](https://github.com/ferrous777/AIKit) for study mode's explanations. SpeechKit also bundles a 330 MB neural voice model, which the app does not use yet.
 
 ```sh
 xcodebuild -project Books.xcodeproj -scheme Books \
   -destination 'platform=iOS Simulator,name=iPhone 17' test
 ```
 
-Tests use fixed books and local storage; they never touch the network or iCloud. Two study-mode tests ask Apple's on-device model for real explanations. They run on a Mac with Apple Intelligence turned on, in a simulator that can use the Mac's model: on macOS 27 the iOS 27 simulator can, while the iOS 26.5 simulator reports the model as available and then fails every request. Anywhere else they are skipped and say why. Sync on real devices needs a build signed with the iCloud key-value capability, which `Books.entitlements` requests.
+Tests use fixed books and local storage; they never touch the network or iCloud. The Japanese tests read works and catalogue rows saved from Aozora Bunko (`BooksTests/Fixtures`) and look words up in the real bundled dictionary. Three study-mode tests ask Apple's on-device model for real explanations. They run on a Mac with Apple Intelligence turned on, in a simulator that can use the Mac's model: on macOS 27 the iOS 27 simulator can, while the iOS 26.5 simulator reports the model as available and then fails every request. Anywhere else they are skipped and say why. Sync on real devices needs a build signed with the iCloud key-value capability, which `Books.entitlements` requests.
 
 ## Layout
 
 | Folder | Contents |
 | --- | --- |
 | `Books/App` | app entry point and the split-view root |
-| `Books/Library` | catalog search, text download and clean-up, the library store, library and search screens |
-| `Books/Reader` | pagination, page drawing, the reader |
+| `Books/Library` | catalog search (Open Library and Aozora Bunko), text download and clean-up, Aozora's markup, the library store, library and search screens |
+| `Books/Reader` | pagination, page drawing, Japanese words, sentences and page setting, the reader |
+| `Books/Resources` | the Japanese dictionary, and the table of JIS X 0213 characters Aozora's files refer to |
 | `Books/Focus` | focus mode |
 | `Books/ReadAloud` | reading aloud through SpeechKit |
-| `Books/Study` | study mode: sentence stepping, explanations through AIKit, and the saved explanations |
+| `Books/Study` | study mode: sentence stepping, explanations through AIKit, the Japanese dictionary, and the saved explanations |
 | `Books/Training` | speed-reading exercises and progress |
 | `Books/Sync` | the key-value sync store |
 | `BooksTests` | unit tests |
+| `tools/dictionary` | builds the Japanese dictionary (below) |
+| `tools/jisx0213` | makes the JIS X 0213 table |
+
+## The Japanese dictionary
+
+`Books/Resources/dictionary.sqlite` is built by `tools/dictionary` from the EDRDG's JMdict and KANJIDIC2 files, and is copied into the app as it is; the app opens it read-only. To rebuild it, download `JMdict_e.gz` and `kanjidic2.xml.gz` (links below) and run:
+
+```sh
+cd tools/dictionary
+cargo run --release -- --jmdict JMdict_e.gz --kanjidic kanjidic2.xml.gz \
+  --out ../../Books/Resources/dictionary.sqlite --app
+```
+
+`--app` builds the copy for the app: it leaves out the English full-text index, which the app never searches (71.5 MB against 90.5 MB), and adds `kanji_words`, the commonest words written with each kanji. Commit the result as usual; `.gitattributes` sends it to Git LFS.
+
+`Books/Resources/jisx0213.tsv` maps places in JIS X 0213 to characters, for the notes in Aozora's files on characters their character set lacks. `swift tools/jisx0213/make-table.swift > Books/Resources/jisx0213.tsv` remakes it on a Mac.
+
+## Credits
+
+- Japanese books and their catalogue: [Aozora Bunko](https://www.aozora.gr.jp) (青空文庫), typed in and proofread by its volunteers.
+- Japanese dictionary: this app uses the JMdict and KANJIDIC2 dictionary files. These files are the property of the [Electronic Dictionary Research and Development Group](https://www.edrdg.org), and are used in conformance with the Group's [licence](https://www.edrdg.org/edrdg/licence.html).
+- Catalogue and text of other books: [Open Library](https://openlibrary.org), [Project Gutenberg](https://www.gutenberg.org) and the [Internet Archive](https://archive.org).
+
+The app shows these under About and credits, on the library screen.
 

@@ -8,6 +8,7 @@ struct LibraryView: View {
     @Binding var selection: Book.ID?
     @State private var isSearching = false
     @State private var isTraining = false
+    @State private var isShowingCredits = false
 
     var body: some View {
         List(selection: $selection) {
@@ -53,6 +54,9 @@ struct LibraryView: View {
                 Button("Training", systemImage: "figure.run") { isTraining = true }
                     .keyboardShortcut("t", modifiers: .command)
             }
+            ToolbarItem(placement: .topBarLeading) {
+                Button("About and credits", systemImage: "info.circle") { isShowingCredits = true }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button("Find a book", systemImage: "plus") { isSearching = true }
                     .keyboardShortcut("f", modifiers: .command)
@@ -60,6 +64,9 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $isSearching) {
             SearchView()
+        }
+        .sheet(isPresented: $isShowingCredits) {
+            CreditsView()
         }
         .sheet(isPresented: $isTraining) {
             TrainingView(selectedBookID: selection)
