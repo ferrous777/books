@@ -182,3 +182,68 @@ fn command_line_with_gzip() {
         .unwrap();
     assert_eq!(n, 3);
 }
+
+#[test]
+fn app_build_drops_the_english_index_and_lists_words_for_each_kanji() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("app.sqlite");
+    let status = Command::new(env!("CARGO_BIN_EXE_books-dictionary"))
+        .arg("--jmdict")
+        .arg(fixture("JMdict_sample.xml"))
+        .arg("--kanjidic")
+        .arg(fixture("kanjidic2_sample.xml"))
+        .arg("--out")
+        .arg(&out)
+        .arg("--app")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let conn = Connection::open(&out).unwrap();
+
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'glosses_fts%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(tables.is_empty(), "no English index: {tables:?}");
+    let variant: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'variant'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(variant, "app");
+
+    // 食 is in the kanji table and 食べる has a frequency marker; 行 is not in the sample
+    // kanji table, so it gets no words.
+    let words: Vec<(String, i64, i64, String)> = conn
+        .prepare(
+            "SELECT literal, position, entry_id, word FROM kanji_words ORDER BY literal, position",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(words, [("食".to_owned(), 0, 1358280, "食べる".to_owned())]);
+
+    // The dictionary-form lookup is unchanged.
+    let n: i64 = conn
+        .query_row("SELECT count(*) FROM forms WHERE text = '食べる'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn full_build_says_so() {
+    let (_dir, conn) = build();
+    let variant: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'variant'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(variant, "full");
+}
