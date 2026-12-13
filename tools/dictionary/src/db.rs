@@ -128,13 +128,16 @@ pub fn write(
     write_variant(path, dict, kanji, sources, Variant::Full)
 }
 
+/// A word that could be listed for a kanji: (not common, rank, length, entry id, written
+/// form). Sorting these puts common words first, then the commoner, then the shorter.
+type Candidate = (bool, u32, usize, u32, String);
+
 /// The commonest words written with each kanji that has an entry in `kanji`: for each,
 /// up to `WORDS_PER_KANJI` (entry id, written form), most common first. Only words with a
 /// frequency marker count, so a rare kanji may have none.
 fn kanji_words(dict: &JmDict, kanji: &[Kanji]) -> BTreeMap<String, Vec<(u32, String)>> {
     let known: HashSet<&str> = kanji.iter().map(|k| k.literal.as_str()).collect();
-    // (common first, rank, shorter first, entry id) orders the candidates of each kanji.
-    let mut candidates: BTreeMap<String, Vec<(bool, u32, usize, u32, String)>> = BTreeMap::new();
+    let mut candidates: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     for e in &dict.entries {
         let rank = e.rank();
         if rank >= 99 {

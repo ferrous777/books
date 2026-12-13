@@ -230,9 +230,11 @@ fn app_build_drops_the_english_index_and_lists_words_for_each_kanji() {
 
     // The dictionary-form lookup is unchanged.
     let n: i64 = conn
-        .query_row("SELECT count(*) FROM forms WHERE text = '食べる'", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT count(*) FROM forms WHERE text = '食べる'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 1);
 }
