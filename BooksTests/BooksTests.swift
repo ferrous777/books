@@ -164,7 +164,7 @@ private struct EditionCatalog: BookCatalog {
         "This is the text of the edition that came from \(source.name)."
     }
 
-    func search(_ query: String) async throws -> [CatalogEntry] { [] }
+    func search(_ query: CatalogQuery) async throws -> CatalogPage { CatalogPage(entries: [], total: 0) }
 
     func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
         guard let source = sources.first else { throw CatalogError.textUnavailable }
