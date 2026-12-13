@@ -6,6 +6,9 @@ enum TextSource: Codable, Hashable, Sendable {
     case gutenberg(String)
     /// The Internet Archive, by item identifier. Scanned text.
     case internetArchive(String)
+    /// Aozora Bunko, by the path of the work's zipped text file on aozora.gr.jp, such as
+    /// `cards/000879/files/92_ruby_164.zip`. Proofread Japanese text with furigana.
+    case aozora(String)
 
     var url: URL? {
         switch self {
@@ -15,6 +18,8 @@ enum TextSource: Codable, Hashable, Sendable {
             URL(string: "https://www.gutenberg.org/cache/epub/\(id)/pg\(id).txt")
         case .internetArchive(let id):
             URL(string: "https://archive.org/download/\(id)/\(id)_djvu.txt")
+        case .aozora(let path):
+            URL(string: "https://www.aozora.gr.jp/\(path)")
         }
     }
 
@@ -22,6 +27,7 @@ enum TextSource: Codable, Hashable, Sendable {
         switch self {
         case .gutenberg: "Project Gutenberg"
         case .internetArchive: "Internet Archive"
+        case .aozora: "Aozora Bunko"
         }
     }
 }
@@ -46,6 +52,12 @@ struct CatalogEntry: Identifiable, Hashable, Sendable {
     var averageRating: Double?
     var ratingCount: Int?
     var editionCount: Int?
+    /// More to tell editions apart by, shown under the author: for an Aozora Bunko work,
+    /// the author's name in Latin letters and which spelling the edition uses.
+    var detail: String?
+
+    /// Where the text comes from, for the reader choosing between results.
+    var sourceName: String? { sources.first?.name }
 }
 
 /// A book in the library. This record is what syncs between devices; the text itself
@@ -67,6 +79,9 @@ struct Book: Codable, Identifiable, Hashable, Sendable {
     var updatedAt: Date
     /// True once removed. The record stays so the removal reaches other devices.
     var isDeleted = false
+    /// The language the book is written in, as a BCP 47 code, where its source says.
+    /// `nil` for books whose language is worked out from the text.
+    var language: String?
 
     /// How far through the book the reader is, from 0 to 1.
     var progress: Double {

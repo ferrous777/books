@@ -145,6 +145,13 @@ struct CatalogQuery: Hashable, Sendable {
         sort == .relevance && trimmedText.isEmpty ? .mostRead : sort
     }
 
+    /// True when the search is for Japanese books: typed in kana or kanji, or narrowed to
+    /// Japanese. Aozora Bunko's results then come first.
+    var prefersJapanese: Bool {
+        trimmedText.unicodeScalars.contains { JapaneseText.isJapanese($0) }
+            || filters.contains { $0.filter == .language("jpn") && !$0.isExcluded }
+    }
+
     /// True when another page may hold more results.
     func hasMore(total: Int) -> Bool { page * Self.pageSize < total }
 
@@ -206,6 +213,14 @@ struct CatalogPage: Sendable {
     var entries: [CatalogEntry]
     /// How many works match the search in all, before downloadable text is checked.
     var total: Int
+    /// A catalog that could not be reached, when the results are from the others alone.
+    var missing: CatalogSource?
+}
+
+/// The catalogs the app searches.
+enum CatalogSource: Equatable, Sendable {
+    case openLibrary
+    case aozora
 }
 
 /// A value the results can be narrowed by, with how many of the loaded results have it.

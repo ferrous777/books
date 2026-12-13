@@ -10,6 +10,75 @@ protocol BookCatalog: Sendable {
     func search(_ query: CatalogQuery) async throws -> CatalogPage
     /// Tries each source in order and returns the first text that downloads, with its source.
     func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource)
+    /// As `text(from:)`, with the furigana of a source that has it.
+    func content(from sources: [TextSource]) async throws -> (content: BookContent, source: TextSource)
+}
+
+extension BookCatalog {
+    /// Catalogs without furigana have only text to give.
+    func content(from sources: [TextSource]) async throws -> (content: BookContent, source: TextSource) {
+        let (text, source) = try await text(from: sources)
+        return (BookContent(text: text), source)
+    }
+}
+
+/// The app's catalog: Open Library for books in every language, with text from Project
+/// Gutenberg and the Internet Archive, and Aozora Bunko for Japanese books.
+struct LibraryCatalog: BookCatalog {
+    /// The catalog of books on the web.
+    var openLibrary: any BookCatalog = OpenLibraryCatalog()
+    var aozora = AozoraCatalog()
+
+    /// Searches both. When one cannot be reached, the other's results are shown with a
+    /// note saying which is missing; the search fails only when neither answers.
+    func search(_ query: CatalogQuery) async throws -> CatalogPage {
+        async let webAnswer = Self.result { try await openLibrary.search(query) }
+        async let aozoraAnswer = Self.result { try await aozora.search(query) }
+        let (web, japanese) = await (webAnswer, aozoraAnswer)
+        try Task.checkCancellation()
+
+        switch (web, japanese) {
+        case (.success(let web), .success(let japanese)):
+            let first = query.prefersJapanese ? japanese : web
+            let second = query.prefersJapanese ? web : japanese
+            return CatalogPage(entries: first.entries + second.entries, total: web.total + japanese.total)
+        case (.success(let web), .failure):
+            return CatalogPage(entries: web.entries, total: web.total, missing: .aozora)
+        case (.failure, .success(let japanese)):
+            return CatalogPage(entries: japanese.entries, total: japanese.total, missing: .openLibrary)
+        case (.failure(let error), .failure):
+            throw error
+        }
+    }
+
+    private static func result(_ search: () async throws -> CatalogPage) async -> Result<CatalogPage, any Error> {
+        do {
+            return .success(try await search())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
+        let (content, source) = try await content(from: sources)
+        return (content.text, source)
+    }
+
+    func content(from sources: [TextSource]) async throws -> (content: BookContent, source: TextSource) {
+        for source in sources {
+            try Task.checkCancellation()
+            do {
+                if case .aozora(let path) = source {
+                    return (try await aozora.content(path: path), source)
+                }
+                let (text, source) = try await openLibrary.text(from: [source])
+                return (BookContent(text: text), source)
+            } catch CatalogError.textUnavailable {
+                continue
+            }
+        }
+        throw CatalogError.textUnavailable
+    }
 }
 
 /// Searches Open Library and downloads text from Project Gutenberg or the Internet Archive.
@@ -77,6 +146,8 @@ struct OpenLibraryCatalog: BookCatalog {
 
     func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
         for source in sources {
+            // Aozora Bunko's files are zipped and marked up: `AozoraCatalog` reads those.
+            if case .aozora = source { continue }
             guard let url = source.url,
                   let (data, response) = try? await session.data(from: url),
                   (response as? HTTPURLResponse)?.statusCode == 200,
@@ -109,9 +180,13 @@ struct StubCatalog: BookCatalog {
                      languages: ["eng"], readers: 3100, averageRating: 4.3, ratingCount: 700, editionCount: 400)
     ]
     var text = StubCatalog.sampleText
+    /// Furigana that comes with the text, as with a book from Aozora Bunko.
+    var ruby: [RubySpan] = []
     var failsDownloads = false
+    var failsSearches = false
 
     func search(_ query: CatalogQuery) async throws -> CatalogPage {
+        guard !failsSearches else { throw URLError(.notConnectedToInternet) }
         let text = query.trimmedText
         let found = entries.filter { entry in
             (text.isEmpty || entry.title.localizedCaseInsensitiveContains(text)
@@ -133,5 +208,10 @@ struct StubCatalog: BookCatalog {
     func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
         guard !failsDownloads, let source = sources.first else { throw CatalogError.textUnavailable }
         return (text, source)
+    }
+
+    func content(from sources: [TextSource]) async throws -> (content: BookContent, source: TextSource) {
+        let (text, source) = try await text(from: sources)
+        return (BookContent(text: text, ruby: ruby), source)
     }
 }

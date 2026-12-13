@@ -21,6 +21,8 @@ struct SearchView: View {
     /// Counts searches, so only the latest one shows its results.
     @State private var latestSearch = 0
     @State private var failedDownloads: Set<String> = []
+    /// A catalog that could not be reached for the results showing.
+    @State private var missingSource: CatalogSource?
     @FocusState private var isQueryFocused: Bool
     @AppStorage("search.sort") private var savedSort = CatalogSort.relevance.rawValue
 
@@ -64,6 +66,9 @@ struct SearchView: View {
 
                 if phase == .done || isLoadingMore || (phase == .searching && !results.isEmpty) {
                     refineSection
+                    if let missingSource {
+                        missingNotice(missingSource)
+                    }
                     Section {
                         ForEach(results) { entry in
                             row(for: entry)
@@ -235,6 +240,9 @@ struct SearchView: View {
                 if let popularity = Self.popularity(of: entry) {
                     Text(popularity).textStyle(.caption, color: .secondary)
                 }
+                if let source = Self.sourceLine(for: entry) {
+                    Text(source).textStyle(.caption, color: .secondary)
+                }
                 if failedDownloads.contains(entry.id) {
                     Text("Couldn't download this book's text.").textStyle(.caption, color: .danger)
                 }
@@ -242,6 +250,32 @@ struct SearchView: View {
             Spacer()
             addButton(for: entry)
         }
+    }
+
+    /// Where the text comes from, and for an Aozora Bunko work which spelling it is in
+    /// and its author's name in Latin letters.
+    nonisolated static func sourceLine(for entry: CatalogEntry) -> String? {
+        guard let source = entry.sourceName else { return nil }
+        let name = source == TextSource.aozora("").name ? "\(source) (青空文庫) · Japanese" : source
+        return [name, entry.detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Says which catalog is missing from the results, with a way to ask again.
+    private func missingNotice(_ source: CatalogSource) -> some View {
+        Section {
+            Label {
+                Text(source == .aozora
+                     ? "Aozora Bunko's catalogue could not be loaded, so its Japanese books are not listed."
+                     : "Open Library could not be reached. These results are from Aozora Bunko alone.")
+                    .textStyle(.caption, color: .secondary)
+            } icon: {
+                Image(systemName: "wifi.exclamationmark")
+                    .foregroundStyle(theme.colors.feedback.danger.onSurface)
+            }
+            Button("Try again") { run(query.withPage(1)) }
+                .accessibilityLabel(source == .aozora ? "Try loading Aozora Bunko again" : "Try Open Library again")
+        }
+        .accessibilityIdentifier("search.missingSource")
     }
 
     /// Rating, readers and editions, as far as Open Library knows them.
@@ -325,7 +359,7 @@ struct SearchView: View {
                     Label("No books found", systemImage: "magnifyingglass")
                 } description: {
                     Text(query.filters.isEmpty
-                         ? "Try other words. Only public-domain books with text to download are shown."
+                         ? "Try other words, in English or Japanese. Only public-domain books with text to download are shown."
                          : "Try removing a filter.")
                 } actions: {
                     if let last = query.filters.last {
@@ -345,6 +379,7 @@ struct SearchView: View {
             latestSearch += 1
             results = []
             total = 0
+            missingSource = nil
             phase = .idle
             return
         }
@@ -358,11 +393,13 @@ struct SearchView: View {
                 guard search == latestSearch else { return }
                 results = page.entries
                 total = page.total
+                missingSource = page.missing
                 phase = .done
             } catch {
                 guard search == latestSearch else { return }
                 results = []
                 total = 0
+                missingSource = nil
                 phase = .failed
             }
         }
@@ -450,5 +487,5 @@ struct ChipFlow: Layout {
 }
 
 extension EnvironmentValues {
-    @Entry var bookCatalog: any BookCatalog = OpenLibraryCatalog()
+    @Entry var bookCatalog: any BookCatalog = LibraryCatalog()
 }
