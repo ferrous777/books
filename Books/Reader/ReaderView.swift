@@ -46,7 +46,7 @@ struct ReaderView: View {
         .fullScreenCover(isPresented: $isStudying) {
             StudyView(
                 bookID: book.id, title: book.title, text: model.text, startOffset: model.startOffset,
-                speaker: readAloud.speaker, lessons: lessons
+                readAloud: readAloud, lessons: lessons
             ) { offset in
                 model.moveCursor(to: offset)
             }
@@ -175,8 +175,9 @@ struct ReaderView: View {
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(model.state != .ready)
             Button("Study mode", systemImage: "graduationcap") {
-                // Study mode speaks through the same voice.
-                if isReadingAloud { readAloud.stop() }
+                // Study mode speaks through the same voice, so a reading stops first, whichever
+                // window and book it is in.
+                readAloud.stop()
                 isStudying = true
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])

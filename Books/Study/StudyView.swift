@@ -23,13 +23,17 @@ struct StudyView: View {
 
     init(
         bookID: String, title: String, text: String, startOffset: Int,
-        speaker: Speaker, lessons: LessonStore, onClose: @escaping (Int) -> Void
+        readAloud: ReadAloudModel, lessons: LessonStore, onClose: @escaping (Int) -> Void
     ) {
         self.title = title
         self.text = text
         self.startOffset = startOffset
         self.onClose = onClose
-        _model = State(initialValue: StudyModel(bookID: bookID, speaker: speaker, store: lessons))
+        // Study mode speaks through the voice reading aloud uses, so a reading under way in
+        // any window, of any book, stops first and saves its place.
+        _model = State(initialValue: StudyModel(
+            bookID: bookID, speaker: readAloud.speaker, store: lessons,
+            stopOtherSpeech: { [readAloud] in readAloud.stop() }))
     }
 
     var body: some View {
@@ -70,7 +74,9 @@ struct StudyView: View {
             ContentUnavailableView {
                 Label("Study mode can't teach this book yet", systemImage: "character.book.closed")
             } description: {
-                Text("It explains English for now, and this book looks to be in \(model.language.name).")
+                Text(model.languageCode.map {
+                    "It explains English for now, and this book looks to be in \(StudyLanguage.name(code: $0))."
+                } ?? "It explains English for now, and this book's language could not be told.")
             }
         } else {
             VStack(spacing: 0) {

@@ -1,6 +1,7 @@
 import AIKit
 import AIKitLanguage
 import Foundation
+import NaturalLanguage
 import Observation
 import os
 import SpeechKit
@@ -10,13 +11,38 @@ enum StudyLanguage {
     /// English for now. Japanese joins once its dictionary and its lesson layout are in.
     static let supported: Set<TextLanguage> = [.english]
 
-    /// The language of the text around a place in a book. English when it cannot be told.
-    static func language(of text: String, near offset: Int) -> TextLanguage {
+    /// The language a book is written in, as a BCP 47 code such as "en" or "fr". `nil` when
+    /// it cannot be told. Any language is recognised, not only those study mode teaches, so
+    /// a French book is known to be French and is not taken for English.
+    ///
+    /// Samples are taken at the reader's place and through the book, so a page quoted in
+    /// another language does not decide it.
+    static func code(of text: String, near offset: Int) -> String? {
         let string = text as NSString
-        let sampleLength = 2000
-        let start = max(0, min(offset, string.length - sampleLength))
-        let sample = string.substring(with: NSRange(location: start, length: min(sampleLength, string.length - start)))
-        return TextLanguage.detect(in: sample) ?? .english
+        let length = string.length
+        let sampleLength = 1000
+        let recognizer = NLLanguageRecognizer()
+        var sampled: [Range<Int>] = []
+        for place in [offset, length / 4, length / 2, length * 3 / 4] {
+            let start = max(0, min(place, length - sampleLength))
+            let range = start..<min(start + sampleLength, length)
+            guard !range.isEmpty, !sampled.contains(where: { $0.overlaps(range) }) else { continue }
+            sampled.append(range)
+            recognizer.processString(string.substring(with: NSRange(location: range.lowerBound, length: range.count)))
+        }
+        return recognizer.dominantLanguage.map(\.rawValue)
+    }
+
+    /// The language to teach a book in, or `nil` when study mode does not teach its language
+    /// or the language could not be told.
+    static func teachable(code: String?) -> TextLanguage? {
+        guard let code, let language = TextLanguage(code: code), supported.contains(language) else { return nil }
+        return language
+    }
+
+    /// A language's name for the reader, such as "French".
+    static func name(code: String) -> String {
+        Locale.current.localizedString(forLanguageCode: code) ?? code
     }
 
     /// The teacher for a language. Japanese will pass its dictionary here.
@@ -58,13 +84,17 @@ final class StudyModel {
     /// for voices that report none.
     private(set) var spokenWord: Range<Int>?
     private(set) var isLoaded = false
+    /// The language the book is taught in. Only means anything when `isLanguageSupported`.
     private(set) var language = TextLanguage.english
+    /// The language the book was found to be in, as a BCP 47 code. `nil` when it could not
+    /// be told.
+    private(set) var languageCode: String?
+    /// False for a book in a language study mode does not teach.
+    private(set) var isLanguageSupported = false
     private(set) var canGoBack = false
 
     /// True when the reader has moved past the last sentence.
     var isAtEnd: Bool { isLoaded && isLanguageSupported && sentence == nil }
-
-    var isLanguageSupported: Bool { StudyLanguage.supported.contains(language) }
 
     /// The reader's place, to hand back to the reader when study mode closes: the start of
     /// the sentence being studied, or the end of the book after the last one. Where study mode
@@ -77,28 +107,42 @@ final class StudyModel {
     @ObservationIgnored private let bookID: String
     @ObservationIgnored private let speaker: Speaker
     @ObservationIgnored private let store: LessonStore
+    /// Stops whatever else is using the voice, before study mode speaks.
+    @ObservationIgnored private let stopOtherSpeech: @MainActor () -> Void
     @ObservationIgnored private let makeTeacher: @MainActor (TextLanguage) -> SentenceTeacher
     @ObservationIgnored private var teacher: SentenceTeacher?
     @ObservationIgnored private var study: StudyText?
     @ObservationIgnored private var startOffset = 0
     /// Where each piece being spoken starts in the sentence, by its request.
     @ObservationIgnored private var speaking: [UUID: Int] = [:]
+    /// Every request study mode has made of the speaker, so that a late report about one of
+    /// its own is not taken for someone else speaking.
+    @ObservationIgnored private var requested: Set<UUID> = []
     @ObservationIgnored private var listener: Task<Void, Never>?
     @ObservationIgnored private var lessonTask: Task<Void, Never>?
+    /// The one request for an explanation whose answer is wanted. A request the reader has
+    /// moved away from, or replaced, may still answer after it is cancelled; its answer is
+    /// neither saved nor shown, so it can never take the place of a newer one.
+    @ObservationIgnored private var wantedRequest: UUID?
     /// What the reader said was wrong with the explanation being replaced; `nil` when the
     /// one being written is the sentence's first.
     @ObservationIgnored private var rejection: String?
 
     private static let log = Logger(subsystem: "Books", category: "Study")
 
-    /// - Parameter teacher: Makes the teacher for the book's language.
+    /// - Parameters:
+    ///   - stopOtherSpeech: Stops anything else speaking through the same speaker, such as
+    ///     a book being read aloud in another window. Called before study mode speaks.
+    ///   - teacher: Makes the teacher for the book's language.
     init(
         bookID: String, speaker: Speaker, store: LessonStore,
+        stopOtherSpeech: @escaping @MainActor () -> Void = {},
         teacher: @escaping @MainActor (TextLanguage) -> SentenceTeacher = StudyLanguage.teacher(for:)
     ) {
         self.bookID = bookID
         self.speaker = speaker
         self.store = store
+        self.stopOtherSpeech = stopOtherSpeech
         makeTeacher = teacher
     }
 
@@ -107,9 +151,11 @@ final class StudyModel {
         startOffset = offset
         let study = StudyText(text)
         self.study = study
-        language = StudyLanguage.language(of: text, near: offset)
+        languageCode = StudyLanguage.code(of: text, near: offset)
         isLoaded = true
-        guard isLanguageSupported else { return }
+        guard let language = StudyLanguage.teachable(code: languageCode) else { return }
+        self.language = language
+        isLanguageSupported = true
         teacher = makeTeacher(language)
 
         let events = speaker.events()
@@ -143,6 +189,7 @@ final class StudyModel {
         quiet()
         lessonTask?.cancel()
         lessonTask = nil
+        wantedRequest = nil
         rejection = nil
         self.sentence = sentence
         sentenceText = sentence.map { study.string(in: $0) } ?? ""
@@ -163,6 +210,8 @@ final class StudyModel {
     func speak() {
         guard let study, let sentence else { return }
         quiet()
+        // The speaker is shared with reading aloud, and has one user at a time.
+        stopOtherSpeech()
         // A voice can only take so much at once, so a long sentence goes in pieces, as it
         // does when reading aloud.
         let pieces = ReadAloudModel.pieces(
@@ -173,6 +222,7 @@ final class StudyModel {
                 ? speaker.speak(text, language: language.rawValue)
                 : speaker.enqueue(text, language: language.rawValue)
             if let id {
+                requested.insert(id)
                 speaking[id] = piece.lowerBound - sentence.lowerBound
             }
         }
@@ -199,6 +249,7 @@ final class StudyModel {
         listener = nil
         lessonTask?.cancel()
         lessonTask = nil
+        wantedRequest = nil
     }
 
     /// Silences the voice without counting the sentence as heard.
@@ -225,7 +276,16 @@ final class StudyModel {
                 isSpeaking = false
                 hasHeard = true
             }
-        case .started, .paused, .resumed, .queueFinished:
+        case .started(let request):
+            // Something else has started speaking through the shared speaker, such as a book
+            // read aloud in another window. The voice is no longer study mode's: the sentence
+            // shows as stopped, and what is speaking is left alone.
+            guard !speaking.isEmpty, !requested.contains(request.id) else { return }
+            speaking = [:]
+            spokenWord = nil
+            isSpeaking = false
+            hasHeard = true
+        case .paused, .resumed, .queueFinished:
             break
         }
     }
@@ -259,6 +319,7 @@ final class StudyModel {
     private func explain(replacing rejection: String? = nil) {
         lessonTask?.cancel()
         lessonTask = nil
+        wantedRequest = nil
         guard let study, let teacher, let sentence else { return }
         let text = sentenceText
         if rejection == nil, let saved = store.lesson(bookID: bookID, sentence: text, language: language) {
@@ -268,23 +329,28 @@ final class StudyModel {
         self.rejection = rejection
         explanation = .loading
         let context = Self.context(surrounding: study.context(for: sentence), rejection: rejection)
+        let request = UUID()
+        wantedRequest = request
         lessonTask = Task { [weak self, store, bookID, language] in
             do {
                 let lesson = try await teacher.lesson(for: text, context: context)
-                // Saved even if the reader has moved on, so the work is not done twice.
+                // Checked before saving as well as before showing: only the request still
+                // wanted may write, so an old answer that arrives late replaces nothing.
+                guard let self, self.wantedRequest == request else { return }
+                self.wantedRequest = nil
                 do {
                     try store.save(lesson, bookID: bookID, sentence: text, language: language, rejectionNote: rejection)
                 } catch {
                     // The explanation is still shown; it will be written again next time.
                     Self.log.error("Could not save an explanation: \(error.localizedDescription)")
                 }
-                guard let self, !Task.isCancelled, self.sentence == sentence else { return }
                 self.rejection = nil
                 self.explanation = .ready(lesson)
             } catch is CancellationError {
                 // The reader moved on; whoever cancelled this has set what shows next.
             } catch {
-                guard let self, !Task.isCancelled, self.sentence == sentence else { return }
+                guard let self, self.wantedRequest == request else { return }
+                self.wantedRequest = nil
                 if case .unavailable(let reason) = error as? AIError {
                     self.explanation = .unavailable(reason)
                 } else {

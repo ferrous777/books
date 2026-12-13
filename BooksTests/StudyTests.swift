@@ -4,6 +4,7 @@ import Foundation
 import FoundationModels
 import Observation
 import SpeechKit
+import SpeechKitPlayback
 import Testing
 @testable import Books
 
@@ -182,6 +183,8 @@ struct StudyModelTests {
         await settle()
 
         #expect(model.isLoaded)
+        #expect(model.languageCode == "en")
+        #expect(model.isLanguageSupported)
         #expect(model.language == .english)
         #expect(model.sentenceText == "It was the worst of times.")
         #expect(model.sentence == 26..<52)
@@ -389,12 +392,175 @@ struct StudyModelTests {
         model.load(text: japanese, at: 9)
         await settle()
         #expect(model.isLoaded)
-        #expect(model.language == .japanese)
+        #expect(model.languageCode == "ja")
         #expect(!model.isLanguageSupported)
         #expect(engine.spoken.isEmpty)
         #expect(model.explanation == nil)
         #expect(!model.isAtEnd)
         #expect(model.offset == 9, "the reader's place is left where it was")
+    }
+
+    @Test func aBookInALanguageAIKitDoesNotKnowIsNotTakenForEnglish() async {
+        let french = String(repeating: "Longtemps, je me suis couché de bonne heure. Parfois, à peine ma bougie éteinte, mes yeux se fermaient si vite que je n’avais pas le temps de me dire : « Je m’endors. » ", count: 4)
+        let german = String(repeating: "Als Gregor Samsa eines Morgens aus unruhigen Träumen erwachte, fand er sich in seinem Bett zu einem ungeheueren Ungeziefer verwandelt. ", count: 4)
+        #expect(StudyLanguage.code(of: french, near: 0) == "fr")
+        #expect(StudyLanguage.code(of: german, near: 50) == "de")
+        #expect(StudyLanguage.code(of: Self.text, near: 0) == "en")
+        #expect(StudyLanguage.code(of: "", near: 0) == nil)
+        #expect(StudyLanguage.teachable(code: "en") == .english)
+        #expect(StudyLanguage.teachable(code: "en-GB") == .english)
+        #expect(StudyLanguage.teachable(code: "fr") == nil)
+        #expect(StudyLanguage.teachable(code: "ja") == nil, "Japanese is not taught yet")
+        #expect(StudyLanguage.teachable(code: nil) == nil)
+        #expect(!StudyLanguage.name(code: "fr").isEmpty)
+
+        model.load(text: french, at: 12)
+        await settle()
+        #expect(model.languageCode == "fr")
+        #expect(!model.isLanguageSupported)
+        #expect(engine.spoken.isEmpty, "a French book is not read in an English voice")
+        #expect(model.sentence == nil)
+        #expect(model.explanation == nil)
+        #expect(!model.isAtEnd)
+        #expect(model.offset == 12)
+    }
+
+    @Test func aPageInAnotherLanguageDoesNotDecideTheBooksLanguage() {
+        let english = String(repeating: "It was the best of times, it was the worst of times, it was the age of wisdom. ", count: 60)
+        let quoted = "Longtemps, je me suis couché de bonne heure. Parfois, à peine ma bougie éteinte, mes yeux se fermaient. "
+        let book = english + quoted + english
+        #expect(StudyLanguage.code(of: book, near: english.utf16.count) == "en")
+    }
+
+    @Test func aBookWhoseLanguageCannotBeToldIsNotTaught() async {
+        model.load(text: "12345 67890", at: 0)
+        await settle()
+        #expect(model.languageCode == nil)
+        #expect(!model.isLanguageSupported)
+        #expect(engine.spoken.isEmpty)
+    }
+
+    // MARK: Sharing the voice with reading aloud
+
+    /// Reading aloud on the same speaker, as in the app, and a study mode that stops it.
+    private func sharingTheVoice() -> (readAloud: ReadAloudModel, study: StudyModel) {
+        let readAloud = ReadAloudModel(
+            speaker: speaker, session: PlaybackSession(speaker: speaker, system: SilentPlaybackSystem()))
+        let study = StudyModel(
+            bookID: Self.bookID, speaker: speaker, store: store,
+            stopOtherSpeech: { readAloud.stop() }, teacher: Self.teacherWithIntelligenceOff)
+        return (readAloud, study)
+    }
+
+    @Test func stopsAnotherBookBeingReadAloudBeforeItSpeaks() async {
+        let (readAloud, study) = sharingTheVoice()
+        var savedPlace: Int?
+        readAloud.start(
+            bookID: "another", text: "Another book entirely. It goes on.\n\nAnd on.", at: 0, title: "Other", author: "",
+            onStop: { savedPlace = $0 })
+        await settle()
+        #expect(readAloud.isReading("another"))
+        #expect(engine.spoken.last?.text == "Another book entirely.")
+
+        study.load(text: Self.text, at: 0)
+        await settle()
+        #expect(!readAloud.isActive, "the other window's reading has stopped")
+        #expect(savedPlace == 0, "and saved its place")
+        #expect(engine.spoken.last?.text == "It was the best of times.")
+        #expect(speaker.current?.text == "It was the best of times.")
+        #expect(speaker.pending.isEmpty, "nothing of the other book is left queued")
+        #expect(study.isSpeaking)
+        #expect(!study.hasHeard)
+
+        engine.finish()
+        await settle()
+        #expect(study.hasHeard)
+        #expect(!engine.isSpeaking, "the other book does not start up again")
+    }
+
+    @Test func givesWayWhenAnotherWindowStartsReadingAloud() async {
+        let (readAloud, study) = sharingTheVoice()
+        study.load(text: Self.text, at: 0)
+        await settle()
+        #expect(study.isSpeaking)
+
+        readAloud.start(bookID: "another", text: "Another book entirely. It goes on.", at: 0, title: "Other", author: "")
+        await settle()
+        #expect(readAloud.isReading("another"))
+        #expect(speaker.current?.text == "Another book entirely.", "the reading starts at once")
+        #expect(!study.isSpeaking, "the sentence shows as stopped")
+        #expect(study.hasHeard)
+        #expect(study.spokenWord == nil)
+        #expect(study.sentenceText == "It was the best of times.")
+
+        // Words of the other book are not marked in the sentence.
+        engine.reachWord(0..<7)
+        await settle()
+        #expect(study.spokenWord == nil)
+
+        // Stopping or closing study mode leaves the other window's reading alone.
+        study.stopSpeaking()
+        study.close()
+        await settle()
+        #expect(readAloud.isReading("another"))
+        #expect(engine.isSpeaking)
+
+        // Asking for the sentence again takes the voice back.
+        study.speak()
+        await settle()
+        #expect(!readAloud.isActive)
+        #expect(speaker.current?.text == "It was the best of times.")
+        #expect(study.isSpeaking)
+    }
+
+    @Test func noticesAnotherSpeakerEvenWhenItsOwnPiecesAreNotCancelled() async {
+        // Something queued behind a long sentence, without stopping it first.
+        let long = "Clause number one, " + (2..<60).map { "clause number \($0)," }.joined(separator: " ") + " and so it ends."
+        model.load(text: long, at: 0)
+        await settle()
+        let own = 1 + speaker.pending.count
+        #expect(own > 1)
+        speaker.enqueue("Something else.", language: "en")
+        for _ in 0..<own {
+            #expect(model.isSpeaking)
+            engine.finish()
+            await settle()
+        }
+        #expect(speaker.current?.text == "Something else.")
+        #expect(!model.isSpeaking)
+        #expect(model.hasHeard)
+    }
+
+    @Test func aLateReportOfItsOwnSpeechIsNotTakenForAnotherSpeaker() async {
+        model.load(text: Self.text, at: 0)
+        // Moved on before the speaker's reports about the first sentence have arrived.
+        model.next()
+        await settle()
+        #expect(model.sentenceText == "It was the worst of times.")
+        #expect(model.isSpeaking)
+        #expect(!model.hasHeard)
+    }
+
+    // MARK: Requests that answer late
+
+    @Test func anAnswerToARequestTheReaderLeftChangesNothing() async throws {
+        try store.save(sampleLesson, bookID: Self.bookID, sentence: "It was the worst of times.", language: .english)
+        model.load(text: Self.text, at: 0)
+        #expect(model.explanation == .loading)
+        // Away before the first sentence's request has answered, to a sentence with a saved explanation.
+        model.next()
+        #expect(model.explanation == .ready(sampleLesson))
+        await settle()
+        #expect(model.explanation == .ready(sampleLesson), "the first sentence's answer is not shown here")
+
+        // Away and back: one request is wanted, and the answer to the old one is dropped.
+        model.previous()
+        model.next()
+        model.previous()
+        #expect(model.explanation == .loading)
+        await settle()
+        #expect(model.explanation == .unavailable(.notEnabled))
+        #expect(store.lesson(bookID: Self.bookID, sentence: "It was the best of times.", language: .english) == nil)
     }
 
     @Test func theReadersNoteTravelsWithTheSurroundingText() {
@@ -546,6 +712,12 @@ struct StudyModelLiveTests {
         let note = "Say what 'rightful property' means here."
         model.regenerate(note: note)
         #expect(model.explanation == .loading)
+        // Away and back while it is being written: the request left behind is cancelled, and
+        // if it answers anyway its answer must not be saved over the one wanted.
+        model.next()
+        model.previous()
+        #expect(model.explanation == .ready(first), "the saved explanation shows until another is asked for")
+        model.regenerate(note: note)
         guard case .ready(let rewritten) = await explanationSettled(model) else {
             Issue.record("No second explanation: \(String(describing: model.explanation))")
             return
@@ -557,6 +729,19 @@ struct StudyModelLiveTests {
         #expect(saved.lesson == rewritten)
         #expect(saved.rejected.map(\.lesson) == [first])
         #expect(saved.rejected.map(\.note) == [note])
+
+        // The same for a sentence's first explanation: asked for, left, and come back to.
+        model.next()
+        model.previous()
+        model.next()
+        guard case .ready(let third) = await explanationSettled(model) else {
+            Issue.record("No explanation after coming back: \(String(describing: model.explanation))")
+            return
+        }
+        await settle()
+        let savedThird = try #require(store.lesson(bookID: Self.bookID, sentence: model.sentenceText, language: .english))
+        #expect(savedThird.lesson == third, "what is saved is what is shown")
+        #expect(savedThird.rejected.isEmpty)
         model.close()
     }
 }
