@@ -164,7 +164,7 @@ private struct EditionCatalog: BookCatalog {
         "This is the text of the edition that came from \(source.name)."
     }
 
-    func search(_ query: String) async throws -> [CatalogEntry] { [] }
+    func search(_ query: CatalogQuery) async throws -> CatalogPage { CatalogPage(entries: [], total: 0) }
 
     func text(from sources: [TextSource]) async throws -> (text: String, source: TextSource) {
         guard let source = sources.first else { throw CatalogError.textUnavailable }
@@ -235,6 +235,7 @@ struct SyncLimitTests {
         date += LibraryStore.deletionRetention + 60
         phone.mergeFromSync()
         #expect(sync.allRecords().keys.sorted() == ["book.\(other.id)"], "pruned, then uploaded, in one merge")
+        #expect(!phone.syncIsFull, "the warning clears once everything fits")
     }
 
     @Test func aFullStoreAtLaunchIsReported() async throws {
@@ -258,6 +259,9 @@ struct SyncLimitTests {
         let library = makeDevice(sync: sync)
         #expect(!library.syncIsFull)
         sync.onQuotaExceeded?()
+        #expect(library.syncIsFull)
+        // Another device's change arrives: nothing was freed or retried, so the warning stays.
+        sync.onExternalChange?()
         #expect(library.syncIsFull)
     }
 }
