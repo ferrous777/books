@@ -175,9 +175,13 @@ final class LibraryStore {
             changed = true
         }
         let pruned = pruneDeletions()
-        // Assume there is room again; a refused upload below reports the store full anew.
-        syncIsFull = false
-        for (id, ours) in records where (remoteByID[id]?.updatedAt ?? .distantPast) < ours.updatedAt {
+        let uploads = records.filter { id, ours in (remoteByID[id]?.updatedAt ?? .distantPast) < ours.updatedAt }
+        // Pruning frees room, and an upload is a retry: either way the warning can go, and a
+        // refused upload below sets it again. A merge that does neither leaves it showing.
+        if pruned || !uploads.isEmpty {
+            syncIsFull = false
+        }
+        for (id, ours) in uploads {
             if let data = try? JSONEncoder().encode(ours) {
                 sync.set(data, forKey: Self.syncPrefix + id)
             }

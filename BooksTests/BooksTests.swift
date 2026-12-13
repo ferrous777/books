@@ -260,6 +260,9 @@ struct SyncLimitTests {
         #expect(!library.syncIsFull)
         sync.onQuotaExceeded?()
         #expect(library.syncIsFull)
+        // Another device's change arrives: nothing was freed or retried, so the warning stays.
+        sync.onExternalChange?()
+        #expect(library.syncIsFull)
     }
 }
 
