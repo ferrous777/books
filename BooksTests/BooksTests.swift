@@ -235,6 +235,7 @@ struct SyncLimitTests {
         date += LibraryStore.deletionRetention + 60
         phone.mergeFromSync()
         #expect(sync.allRecords().keys.sorted() == ["book.\(other.id)"], "pruned, then uploaded, in one merge")
+        #expect(!phone.syncIsFull, "the warning clears once everything fits")
     }
 
     @Test func aFullStoreAtLaunchIsReported() async throws {
