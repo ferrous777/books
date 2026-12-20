@@ -19,7 +19,7 @@ An iPhone and iPad e-reader for public-domain books, in English and in Japanese.
 
 Install `git-lfs` before cloning (`brew install git-lfs`, then `git lfs install`): the Japanese dictionary, `Books/Resources/dictionary.sqlite` (71.5 MB), is stored with Git LFS, and so are files in SpeechKit. Without it the clone holds a small pointer file in the dictionary's place; the app then says the dictionary cannot be read, and `git lfs pull` fetches it.
 
-Open `Books.xcodeproj` in Xcode 27 and run the `Books` scheme. It needs iOS 26 or later and depends on [SwiftUIKit](https://github.com/ferrous777/SwiftUIKit) for its theme, [SpeechKit](https://github.com/ferrous777/SpeechKit) for speech and [AIKit](https://github.com/ferrous777/AIKit) for study mode's explanations. SpeechKit also bundles a 330 MB neural voice model, which the app does not use yet.
+Open `Books.xcodeproj` in Xcode 27 and run the `Books` scheme. It needs iOS 26 or later and depends on [SwiftUIKit](https://github.com/ferrous777/SwiftUIKit) for its theme, [SpeechKit](https://github.com/ferrous777/SpeechKit) for speech and [LanguageKit](https://github.com/ferrous777/LanguageKit), built on [AIKit](https://github.com/ferrous777/AIKit), for study mode's explanations. SpeechKit also bundles a 330 MB neural voice model, which the app does not use yet.
 
 ```sh
 xcodebuild -project Books.xcodeproj -scheme Books \
@@ -38,7 +38,7 @@ Tests use fixed books and local storage; they never touch the network or iCloud.
 | `Books/Resources` | the Japanese dictionary, and the table of JIS X 0213 characters Aozora's files refer to |
 | `Books/Focus` | focus mode |
 | `Books/ReadAloud` | reading aloud through SpeechKit |
-| `Books/Study` | study mode: sentence stepping, explanations through AIKit, the Japanese dictionary, and the saved explanations |
+| `Books/Study` | study mode: sentence stepping, explanations through LanguageKit, the Japanese dictionary, and the saved explanations |
 | `Books/Training` | speed-reading exercises and progress |
 | `Books/Sync` | the key-value sync store |
 | `BooksTests` | unit tests |

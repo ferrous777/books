@@ -1,5 +1,5 @@
 import AIKit
-import AIKitLanguage
+import LanguageKit
 import Foundation
 import SpeechKit
 import SpeechKitPlayback
@@ -109,7 +109,7 @@ struct JapaneseDictionaryTests {
         #expect(hints.hints(for: ["し"]).map(\.term) == ["し"])
     }
 
-    @Test func givesAIKitsTeacherTheDictionarysMeanings() {
+    @Test func givesLanguageKitsTeacherTheDictionarysMeanings() {
         let hints = dictionary.hints(for: ["吾輩", "は", "猫", "で", "ある", "食べ", "食べる", "ぬるぽっぽ"])
         #expect(hints.map(\.term) == ["吾輩", "は", "猫", "で", "ある", "食べる"], "a conjugated word and its dictionary form are one hint; an unknown word none")
         #expect(hints[0] == DictionaryHint(term: "吾輩", reading: "わがはい", meanings: hints[0].meanings))

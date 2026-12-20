@@ -12,7 +12,7 @@
 		B00C5A0000000000000000B6 /* SpeechKitPlayback in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000B3 /* SpeechKitPlayback */; };
 		B00C5A0000000000000000B7 /* SpeechKitUI in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000B4 /* SpeechKitUI */; };
 		B00C5A0000000000000000C5 /* AIKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000C4 /* AIKit */; };
-		B00C5A0000000000000000C3 /* AIKitLanguage in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000C2 /* AIKitLanguage */; };
+		B00C5A0000000000000000D3 /* LanguageKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000D2 /* LanguageKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -53,7 +53,7 @@
 				B00C5A0000000000000000B6 /* SpeechKitPlayback in Frameworks */,
 				B00C5A0000000000000000B7 /* SpeechKitUI in Frameworks */,
 				B00C5A0000000000000000C5 /* AIKit in Frameworks */,
-				B00C5A0000000000000000C3 /* AIKitLanguage in Frameworks */,
+				B00C5A0000000000000000D3 /* LanguageKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -110,7 +110,7 @@
 				B00C5A0000000000000000B3 /* SpeechKitPlayback */,
 				B00C5A0000000000000000B4 /* SpeechKitUI */,
 				B00C5A0000000000000000C4 /* AIKit */,
-				B00C5A0000000000000000C2 /* AIKitLanguage */,
+				B00C5A0000000000000000D2 /* LanguageKit */,
 			);
 			productName = Books;
 			productReference = 8E417D1A29B51A5300B2B3E1 /* Books.app */;
@@ -168,6 +168,7 @@
 				B00C5A0000000000000000A1 /* XCRemoteSwiftPackageReference "SwiftUIKit" */,
 				B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */,
 				B00C5A0000000000000000C1 /* XCRemoteSwiftPackageReference "AIKit" */,
+				B00C5A0000000000000000D1 /* XCRemoteSwiftPackageReference "LanguageKit" */,
 			);
 			mainGroup = 8E417D1129B51A5300B2B3E1;
 			productRefGroup = 8E417D1B29B51A5300B2B3E1 /* Products */;
@@ -499,7 +500,15 @@
 			repositoryURL = "https://github.com/ferrous777/AIKit.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.0.0;
+				minimumVersion = 3.0.0;
+			};
+		};
+		B00C5A0000000000000000D1 /* XCRemoteSwiftPackageReference "LanguageKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ferrous777/LanguageKit.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -530,10 +539,10 @@
 			package = B00C5A0000000000000000C1 /* XCRemoteSwiftPackageReference "AIKit" */;
 			productName = AIKit;
 		};
-		B00C5A0000000000000000C2 /* AIKitLanguage */ = {
+		B00C5A0000000000000000D2 /* LanguageKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B00C5A0000000000000000C1 /* XCRemoteSwiftPackageReference "AIKit" */;
-			productName = AIKitLanguage;
+			package = B00C5A0000000000000000D1 /* XCRemoteSwiftPackageReference "LanguageKit" */;
+			productName = LanguageKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
