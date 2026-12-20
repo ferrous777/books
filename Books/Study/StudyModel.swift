@@ -45,21 +45,32 @@ enum StudyLanguage {
         Locale.current.localizedString(forLanguageCode: code) ?? code
     }
 
+    /// Requests and answers go to the console in debug builds only: they carry the book's text
+    /// and whatever the reader wrote, which do not belong in a release build's log.
+    @MainActor
+    static var exchangeLog: AIExchangeLog? {
+        #if DEBUG
+        .console(label: "Books")
+        #else
+        nil
+        #endif
+    }
+
     /// The teacher for a language. The Japanese teacher is given dictionary meanings,
     /// which it is told to prefer over its own; without them it still teaches, from what
     /// the model knows.
     ///
-    /// AIKit's own cache is off: `LessonStore` is what keeps explanations. Each request is
+    /// AIKit's own cache is off: `LessonStore` is what keeps explanations. In debug builds each request is
     /// logged to the console, with the reader's note when an explanation is being replaced.
     @MainActor
     static func teacher(for language: TextLanguage, dictionary: (any DictionaryLookup)?) -> SentenceTeacher {
         switch language {
         case .english:
-            SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 60, log: .console(label: "Books")))
+            SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 60, log: exchangeLog))
         case .japanese:
             // A Japanese lesson covers every word and kanji, so it takes longer to write.
             SentenceTeacher(
-                language: language, client: AIClient(cache: nil, timeout: 120, log: .console(label: "Books")), dictionary: dictionary)
+                language: language, client: AIClient(cache: nil, timeout: 120, log: exchangeLog), dictionary: dictionary)
         }
     }
 }
