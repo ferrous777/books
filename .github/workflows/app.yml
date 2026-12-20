@@ -43,6 +43,18 @@ jobs:
       - name: Show Xcode
         run: xcodebuild -version
 
+      # AIKit and SpeechKit are private, and this workflow's own token can only read this
+      # repository. PACKAGES_TOKEN is a fine-grained token with read access to their contents.
+      - name: Give Swift packages access to the private repositories
+        env:
+          TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Add a PACKAGES_TOKEN secret: a fine-grained token that can read the contents of ferrous777/AIKit and ferrous777/SpeechKit."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${TOKEN}@github.com/ferrous777/".insteadOf "https://github.com/ferrous777/"
+
       - name: Build
         run: |
           xcodebuild build-for-testing \
@@ -50,7 +62,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
             -clonedSourcePackagesDirPath "$PACKAGES" \
             -derivedDataPath DerivedData \
-            -skipPackagePluginValidation -skipMacroValidation \
+            -scmProvider system -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Test
@@ -64,5 +76,5 @@ jobs:
             -destination "id=$device" \
             -clonedSourcePackagesDirPath "$PACKAGES" \
             -derivedDataPath DerivedData \
-            -skipPackagePluginValidation -skipMacroValidation \
+            -scmProvider system -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO
