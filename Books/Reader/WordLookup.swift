@@ -21,9 +21,11 @@ struct DefinitionView: UIViewControllerRepresentable {
 
 /// A long press that reports where it landed, in the view's own coordinates, as soon as it
 /// is recognised rather than when the finger lifts. SwiftUI's long press gives no location.
+/// `onLift` runs once the finger leaves the screen, after any tap the same touch triggers.
 struct LongPressAtLocation: UIGestureRecognizerRepresentable {
     var minimumDuration: TimeInterval = 0.5
-    let action: (CGPoint) -> Void
+    let onPress: @MainActor (CGPoint) -> Void
+    var onLift: @MainActor () -> Void = {}
 
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let recognizer = UILongPressGestureRecognizer()
@@ -32,7 +34,15 @@ struct LongPressAtLocation: UIGestureRecognizerRepresentable {
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
-        guard recognizer.state == .began else { return }
-        action(context.converter.localLocation)
+        switch recognizer.state {
+        case .began:
+            onPress(context.converter.localLocation)
+        case .ended, .cancelled, .failed:
+            // Afterwards, not now, so a tap ending with this touch still sees
+            // that the press happened.
+            Task { @MainActor in onLift() }
+        default:
+            break
+        }
     }
 }
