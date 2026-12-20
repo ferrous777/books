@@ -167,6 +167,17 @@ final class ReaderModel {
         return FocusText.wordRange(at: pages[index].lowerBound + character, in: text, language: language)
     }
 
+    /// The text of a word, as a term to look up in the dictionary: without the punctuation
+    /// or spaces around it. `nil` when nothing is left.
+    func term(in word: Range<Int>) -> String? {
+        let length = (text as NSString).length
+        let start = min(max(word.lowerBound, 0), length)
+        let end = min(max(word.upperBound, start), length)
+        let term = (text as NSString).substring(with: NSRange(location: start, length: end - start))
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        return term.isEmpty ? nil : term
+    }
+
     /// Puts the cursor on the word at a text offset, or the next word after it, shows its
     /// page and saves it as the reader's place. Past the last word there is no cursor.
     @discardableResult

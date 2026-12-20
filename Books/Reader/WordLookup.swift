@@ -1,0 +1,38 @@
+import SwiftUI
+import UIKit
+
+/// A word the reader asked to look up, shown in the system dictionary.
+struct LookedUpWord: Identifiable {
+    let term: String
+    var id: String { term }
+}
+
+/// The system dictionary's entry for a term: the same view as Look Up in other apps.
+/// With no dictionary that has the term, it says so and offers to manage dictionaries.
+struct DefinitionView: UIViewControllerRepresentable {
+    let term: String
+
+    func makeUIViewController(context: Context) -> UIReferenceLibraryViewController {
+        UIReferenceLibraryViewController(term: term)
+    }
+
+    func updateUIViewController(_ controller: UIReferenceLibraryViewController, context: Context) {}
+}
+
+/// A long press that reports where it landed, in the view's own coordinates, as soon as it
+/// is recognised rather than when the finger lifts. SwiftUI's long press gives no location.
+struct LongPressAtLocation: UIGestureRecognizerRepresentable {
+    var minimumDuration: TimeInterval = 0.5
+    let action: (CGPoint) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = minimumDuration
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        guard recognizer.state == .began else { return }
+        action(context.converter.localLocation)
+    }
+}

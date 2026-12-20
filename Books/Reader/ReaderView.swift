@@ -18,6 +18,7 @@ struct ReaderView: View {
     @State private var isFocusing = false
     @State private var isStudying = false
     @State private var isChoosingVoice = false
+    @State private var lookedUp: LookedUpWord?
 
     private let book: Book
 
@@ -40,6 +41,10 @@ struct ReaderView: View {
         .task { await model.load() }
         .onDisappear { if isReadingAloud { readAloud.stop() } }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
+        .sheet(item: $lookedUp) { word in
+            DefinitionView(term: word.term)
+                .ignoresSafeArea()
+        }
         .fullScreenCover(isPresented: $isFocusing) {
             FocusView(title: book.title, text: model.text, startOffset: model.startOffset, language: model.language) { offset in
                 model.moveCursor(to: offset)
@@ -79,7 +84,8 @@ struct ReaderView: View {
 
     /// Shows the current spread and nothing else, so what is on screen always matches the
     /// reader's place, whatever the page size becomes. Tapping a word puts the cursor on
-    /// it. To turn the page, swipe, tap a margin or use the arrows.
+    /// it, and a long press also looks it up. To turn the page, swipe, tap a margin or use
+    /// the arrows.
     private func pager(_ layout: SpreadLayout) -> some View {
         HStack(spacing: layout.gutter) {
             ForEach(pagesLeftToRight, id: \.self) { page in
@@ -109,6 +115,15 @@ struct ReaderView: View {
                 turn(by: isBack ? -1 : 1)
             }
         }
+        .gesture(
+            LongPressAtLocation { location in
+                guard let word = word(at: location, layout) else { return }
+                select(word)
+                if let term = model.term(in: word) {
+                    lookedUp = LookedUpWord(term: term)
+                }
+            }
+        )
         .gesture(
             DragGesture(minimumDistance: 30).onEnded { drag in
                 guard abs(drag.translation.width) > abs(drag.translation.height) else { return }
