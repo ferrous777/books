@@ -1,13 +1,22 @@
 {
-  "originHash" : "974ba71dabfdacfee4c9327a5d1377f32525cd99916a233c03d6cb02e4570624",
+  "originHash" : "f71bb14bff918353f5166ea514e4fba18cb5116d17a4c85f1d77ade0b6807c65",
   "pins" : [
     {
       "identity" : "aikit",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ferrous777/AIKit.git",
       "state" : {
-        "revision" : "b71b2569e15bbb1355e9a9d799f401ab4f7e29a8",
-        "version" : "2.0.0"
+        "revision" : "6cd067f3e7c03fa3087fae8415b99797f0a70c25",
+        "version" : "3.0.0"
+      }
+    },
+    {
+      "identity" : "languagekit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ferrous777/LanguageKit.git",
+      "state" : {
+        "revision" : "52b4d08abaed9e37758f26d1f0f7103e26cabc0c",
+        "version" : "1.0.0"
       }
     },
     {

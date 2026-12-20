@@ -1,4 +1,4 @@
-import AIKitLanguage
+import LanguageKit
 import CryptoKit
 import Foundation
 import SwiftUI
@@ -30,7 +30,7 @@ struct RejectedLesson: Codable, Equatable, Sendable {
 ///
 /// AIKit has a cache of its own, but it lives in the Caches folder, which the system empties
 /// when space is short, and it is keyed by the whole prompt, so it forgets every explanation
-/// when the prompt's wording changes and cannot be asked for a new answer to the same prompt.
+/// when the prompt's wording changes. Nor does it keep the explanations the reader turned down.
 struct LessonStore: Sendable {
     private let directory: URL
     private let now: @Sendable () -> Date

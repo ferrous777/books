@@ -1,5 +1,5 @@
 import AIKit
-import AIKitLanguage
+import LanguageKit
 import SpeechKit
 import SwiftUI
 import SwiftUIKit
