@@ -17,7 +17,7 @@ An iPhone and iPad e-reader for public-domain books, in English and in Japanese.
 
 ## Privacy
 
-Books tracks nobody and collects nothing. Searches go to Open Library and Aozora Bunko, and book text comes from Project Gutenberg, the Internet Archive and Aozora Bunko; none of them is told who you are. Your library, reading places and study notes stay on the device and in your own iCloud, and study mode's lessons are written on the device. `Books/PrivacyInfo.xcprivacy` says the same for the App Store: no tracking, no data collected, and `UserDefaults` used only by the app itself (reason CA92.1).
+Books tracks nobody and collects nothing. It sends search terms to Open Library, and searches a downloaded copy of Aozora Bunko's catalogue on your device. Book text is downloaded from Project Gutenberg, the Internet Archive and Aozora Bunko; none of them is told who you are. Your library and reading positions sync through your own iCloud. Study lessons and notes are written on the device and saved there, and are not synced. `Books/PrivacyInfo.xcprivacy` says the same for the App Store: no tracking, no data collected, and `UserDefaults` used only by the app itself (reason CA92.1).
 
 ## Build
 
