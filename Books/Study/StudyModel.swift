@@ -1,5 +1,5 @@
 import AIKit
-import AIKitLanguage
+import LanguageKit
 import Foundation
 import NaturalLanguage
 import Observation
@@ -45,21 +45,32 @@ enum StudyLanguage {
         Locale.current.localizedString(forLanguageCode: code) ?? code
     }
 
+    /// Requests and answers go to the console in debug builds only: they carry the book's text
+    /// and whatever the reader wrote, which do not belong in a release build's log.
+    @MainActor
+    static var exchangeLog: AIExchangeLog? {
+        #if DEBUG
+        .console(label: "Books")
+        #else
+        nil
+        #endif
+    }
+
     /// The teacher for a language. The Japanese teacher is given dictionary meanings,
     /// which it is told to prefer over its own; without them it still teaches, from what
     /// the model knows.
     ///
-    /// AIKit's own cache is off: `LessonStore` is what keeps explanations, and with the cache
-    /// on, asking for a new explanation of a sentence would return the old one.
+    /// AIKit's own cache is off: `LessonStore` is what keeps explanations. In debug builds each request is
+    /// logged to the console, with the reader's note when an explanation is being replaced.
     @MainActor
     static func teacher(for language: TextLanguage, dictionary: (any DictionaryLookup)?) -> SentenceTeacher {
         switch language {
         case .english:
-            SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 60))
+            SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 60, log: exchangeLog))
         case .japanese:
             // A Japanese lesson covers every word and kanji, so it takes longer to write.
             SentenceTeacher(
-                language: language, client: AIClient(cache: nil, timeout: 120), dictionary: dictionary)
+                language: language, client: AIClient(cache: nil, timeout: 120, log: exchangeLog), dictionary: dictionary)
         }
     }
 }
@@ -366,7 +377,8 @@ final class StudyModel {
 
     /// Shows the sentence's saved explanation, or has one written and saves it.
     /// - Parameter rejection: When the reader turned the saved one down, what they said was
-    ///   wrong with it. A new one is then written whatever is saved.
+    ///   wrong with it. A new one is then written whatever is saved, and the teacher puts
+    ///   the note into its prompt.
     private func explain(replacing rejection: String? = nil) {
         lessonTask?.cancel()
         lessonTask = nil
@@ -380,12 +392,12 @@ final class StudyModel {
         self.rejection = rejection
         explanation = .loading
         hints?.use(gloss)
-        let context = Self.context(surrounding: study.context(for: sentence), rejection: rejection)
+        let context = study.context(for: sentence)
         let request = UUID()
         wantedRequest = request
         lessonTask = Task { [weak self, store, bookID, language] in
             do {
-                let lesson = try await teacher.lesson(for: text, context: context)
+                let lesson = try await teacher.lesson(for: text, context: context, feedback: rejection)
                 // Checked before saving as well as before showing: only the request still
                 // wanted may write, so an old answer that arrives late replaces nothing.
                 guard let self, self.wantedRequest == request else { return }
@@ -426,14 +438,4 @@ final class StudyModel {
         }
     }
 
-    /// What the teacher is given besides the sentence: the text around it and, when the
-    /// reader turned an explanation down, that they did and why. AIKit's teacher has no
-    /// separate place for the reader's note, so it travels with the surrounding text.
-    static func context(surrounding: String?, rejection: String?) -> String? {
-        guard let rejection else { return surrounding }
-        let request = rejection.isEmpty
-            ? "The reader was not satisfied with an earlier explanation of the sentence. Write a better one."
-            : "The reader was not satisfied with an earlier explanation of the sentence and said: \"\(rejection)\". Put that right in this one."
-        return [surrounding, request].compactMap { $0 }.joined(separator: "\n")
-    }
 }

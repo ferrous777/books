@@ -1,4 +1,4 @@
-import AIKitLanguage
+import LanguageKit
 import Foundation
 import SQLite3
 
@@ -44,7 +44,7 @@ struct KanjiDetail: Equatable, Sendable {
 /// KANJIDIC2, as built by `tools/dictionary` with `--app`. Opened read-only.
 ///
 /// Study mode's word and kanji notes come from here, so they are there whether or not
-/// Apple Intelligence is, and AIKit's teacher is given the same meanings to prefer over
+/// Apple Intelligence is, and LanguageKit's teacher is given the same meanings to prefer over
 /// its own.
 final class JapaneseDictionary: DictionaryLookup, @unchecked Sendable {
     enum Failure: Error, Equatable {
@@ -329,7 +329,7 @@ final class JapaneseDictionary: DictionaryLookup, @unchecked Sendable {
     }
 }
 
-/// The dictionary's meanings for AIKit's teacher, which asks for them a word at a time,
+/// The dictionary's meanings for LanguageKit's teacher, which asks for them a word at a time,
 /// without the sentence. A word alone is often ambiguous: し is する conjugated, a particle,
 /// and how 死 is read. Study mode has already settled each word of the sentence being
 /// taught, with its neighbours to go by, so the teacher is given those same entries, and

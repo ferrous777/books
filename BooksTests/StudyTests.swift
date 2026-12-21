@@ -1,5 +1,5 @@
 import AIKit
-import AIKitLanguage
+import LanguageKit
 import Foundation
 import FoundationModels
 import Observation
@@ -171,7 +171,7 @@ struct StudyModelTests {
         model = StudyModel(bookID: Self.bookID, speaker: speaker, store: store, teacher: Self.teacherWithIntelligenceOff)
     }
 
-    /// AIKit's real teacher, on a device where Apple Intelligence is turned off.
+    /// LanguageKit's real teacher, on a device where Apple Intelligence is turned off.
     static func teacherWithIntelligenceOff(_ language: TextLanguage) -> SentenceTeacher {
         SentenceTeacher(language: language, client: AIClient(cache: nil, availability: { .unavailable(.notEnabled) }))
     }
@@ -400,7 +400,7 @@ struct StudyModelTests {
         #expect(model.offset == 9, "the reader's place is left where it was")
     }
 
-    @Test func aBookInALanguageAIKitDoesNotKnowIsNotTakenForEnglish() async {
+    @Test func aBookInALanguageLanguageKitDoesNotKnowIsNotTakenForEnglish() async {
         let french = String(repeating: "Longtemps, je me suis couché de bonne heure. Parfois, à peine ma bougie éteinte, mes yeux se fermaient si vite que je n’avais pas le temps de me dire : « Je m’endors. » ", count: 4)
         let german = String(repeating: "Als Gregor Samsa eines Morgens aus unruhigen Träumen erwachte, fand er sich in seinem Bett zu einem ungeheueren Ungeziefer verwandelt. ", count: 4)
         #expect(StudyLanguage.code(of: french, near: 0) == "fr")
@@ -564,17 +564,6 @@ struct StudyModelTests {
         #expect(store.lesson(bookID: Self.bookID, sentence: "It was the best of times.", language: .english) == nil)
     }
 
-    @Test func theReadersNoteTravelsWithTheSurroundingText() {
-        #expect(StudyModel.context(surrounding: "Before. [It.] After.", rejection: nil) == "Before. [It.] After.")
-        #expect(StudyModel.context(surrounding: nil, rejection: nil) == nil)
-        let noted = StudyModel.context(surrounding: "Before. [It.] After.", rejection: "Explain 'want'")
-        #expect(noted?.hasPrefix("Before. [It.] After.\n") == true)
-        #expect(noted?.contains("\"Explain 'want'\"") == true)
-        let bare = StudyModel.context(surrounding: nil, rejection: "")
-        #expect(bare?.contains("not satisfied") == true)
-        #expect(bare?.contains("\"\"") == false)
-    }
-
     @Test func wordHeadingsAddOnlyWhatHelps() {
         func heading(_ surface: String, form: String, reading: String = "") -> String {
             LessonView.heading(for: WordNote(
@@ -635,7 +624,7 @@ private func explanationSettled(_ model: StudyModel) async -> StudyModel.Explana
     return model.explanation
 }
 
-/// These tests ask Apple's on-device model for real explanations, through AIKit.
+/// These tests ask Apple's on-device model for real explanations, through LanguageKit.
 @MainActor
 @Suite(.serialized, .enabled("Needs Apple Intelligence: run on a Mac with it turned on, in a simulator that can use the Mac's model") { await modelAnswers.value })
 struct StudyModelLiveTests {
@@ -766,7 +755,10 @@ struct StudyModelLiveTests {
 
     @Test func writesAnotherExplanationWhenTheReaderTurnsOneDown() async throws {
         let store = LessonStore(directory: folder)
-        let model = StudyModel(bookID: Self.bookID, speaker: speaker, store: store, teacher: Self.liveTeacher)
+        let recorder = AIExchangeRecorder()
+        let model = StudyModel(bookID: Self.bookID, speaker: speaker, store: store) { language in
+            SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 120, log: recorder.log))
+        }
         let second = (Self.opening as NSString).range(of: "However").location
         model.load(text: Self.opening, at: second)
         guard case .ready(let first) = await explanationSettled(model) else {
@@ -774,6 +766,7 @@ struct StudyModelLiveTests {
             return
         }
         print("STUDY-LESSON second\n\(model.sentenceText)\n\(describe(first))\nSTUDY-LESSON end")
+        #expect(recorder.takeExchanges().allSatisfy { $0.feedback == nil }, "a first explanation has no note")
 
         let note = "Say what 'rightful property' means here."
         model.regenerate(note: note)
@@ -795,6 +788,11 @@ struct StudyModelLiveTests {
         #expect(saved.lesson == rewritten)
         #expect(saved.rejected.map(\.lesson) == [first])
         #expect(saved.rejected.map(\.note) == [note])
+        // The note went to the teacher as the reader's feedback: it is in the prompt and the
+        // log, and the surrounding text is left as the book has it.
+        let rewrites = recorder.takeExchanges()
+        #expect(rewrites.last?.feedback == note)
+        #expect(rewrites.last?.prompt.contains(note) == true)
 
         // The same for a sentence's first explanation: asked for, left, and come back to.
         model.next()
