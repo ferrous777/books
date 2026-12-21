@@ -11,6 +11,10 @@ struct CreditsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Text(Self.versionLine()).textStyle(.bodyEmphasis)
+                        .accessibilityIdentifier("credits.version")
+                }
                 Section("Books") {
                     credit(
                         "Open Library", "The catalogue of books in every language that the search uses.",
@@ -47,6 +51,17 @@ struct CreditsView: View {
                 } footer: {
                     Text("Word meanings in study mode come from JMdict, and kanji readings and meanings from KANJIDIC2.")
                 }
+                Section {
+                    credit(
+                        "Kokoro", "The neural voices for reading aloud are Kokoro-82M, used under the Apache 2.0 licence.",
+                        link: "https://huggingface.co/hexgrad/Kokoro-82M")
+                    NavigationLink("Licences") { LicenseListView() }
+                        .accessibilityIdentifier("credits.licences")
+                } header: {
+                    Text("Built with")
+                } footer: {
+                    Text("Study mode's translations and lessons are written on this device by Apple Intelligence. They can be wrong.")
+                }
             }
             .navigationTitle("About and credits")
             .navigationBarTitleDisplayMode(.inline)
@@ -67,6 +82,18 @@ struct CreditsView: View {
 
     static let fallbackAttribution = "This app uses the JMdict and KANJIDIC2 dictionary files. These files are the property of the Electronic Dictionary Research and Development Group, and are used in conformance with the Group's licence (https://www.edrdg.org/edrdg/licence.html)."
 
+    /// "Books 1.0 (12)", from the app's own Info.plist.
+    static func versionLine(info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> String {
+        let name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "Books"
+        let version = info["CFBundleShortVersionString"] as? String
+        let build = info["CFBundleVersion"] as? String
+        switch (version, build) {
+        case let (version?, build?): return "\(name) \(version) (\(build))"
+        case let (version?, nil): return "\(name) \(version)"
+        default: return name
+        }
+    }
+
     private func credit(_ name: String, _ detail: String, link: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(name).textStyle(.bodyEmphasis)
@@ -76,5 +103,51 @@ struct CreditsView: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A licence text bundled with the app, so it can be read without a connection.
+struct BundledLicense: Identifiable, Equatable {
+    /// The project the licence covers, such as "MLX Swift".
+    var name: String
+    var url: URL
+    var id: String { name }
+
+    /// Licence files are bundled as `License-<project>.txt`.
+    static let prefix = "License-"
+
+    /// Every licence text in a bundle, by project name.
+    static func all(in bundle: Bundle = .main) -> [BundledLicense] {
+        (bundle.urls(forResourcesWithExtension: "txt", subdirectory: nil) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix(prefix) }
+            .map { BundledLicense(name: String($0.deletingPathExtension().lastPathComponent.dropFirst(prefix.count)), url: $0) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    var text: String {
+        (try? String(contentsOf: url, encoding: .utf8)) ?? "This licence could not be read."
+    }
+}
+
+/// The licences of the projects the app is built with, each with its full text.
+struct LicenseListView: View {
+    private let licenses = BundledLicense.all()
+
+    var body: some View {
+        List(licenses) { license in
+            NavigationLink(license.name) {
+                ScrollView {
+                    Text(license.text)
+                        .font(.system(.footnote, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .textSelection(.enabled)
+                }
+                .navigationTitle(license.name)
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        .navigationTitle("Licences")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
