@@ -143,12 +143,25 @@ final class ReaderModel {
     /// Where reading aloud and focus mode begin: at the cursor while its word is on
     /// screen, otherwise at the top of the page.
     var startOffset: Int {
+        cursorOnScreen?.lowerBound ?? offset
+    }
+
+    /// The text on screen, as a range in the book: the pages of the spread showing.
+    var rangeOnScreen: Range<Int>? {
         let onScreen = pageIndexes(inSpread: spread)
-        if let cursor, let first = onScreen.first, let last = onScreen.last,
-           (pages[first].lowerBound..<pages[last].upperBound).contains(cursor.lowerBound) {
-            return cursor.lowerBound
-        }
-        return offset
+        guard let first = onScreen.first, let last = onScreen.last else { return nil }
+        return pages[first].lowerBound..<pages[last].upperBound
+    }
+
+    /// The cursor, while its word is on screen.
+    var cursorOnScreen: Range<Int>? {
+        guard let cursor, rangeOnScreen?.contains(cursor.lowerBound) == true else { return nil }
+        return cursor
+    }
+
+    /// The page a text offset is on, counting from one, as the book is laid out now.
+    func pageNumber(containing offset: Int) -> Int? {
+        pages.isEmpty ? nil : Paginator.pageIndex(containing: offset, in: pages) + 1
     }
 
     /// The word under a point on a page, measured from the page's top-left corner, as a

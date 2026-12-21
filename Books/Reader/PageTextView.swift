@@ -16,6 +16,9 @@ struct PageTextView: UIViewRepresentable {
     /// The word being read aloud, set in the highlight colour.
     var spokenWord: Range<Int>?
     var highlightColor: Color = .accentColor
+    /// Passages the reader has highlighted, as ranges of this page's text.
+    var marks: [Range<Int>] = []
+    var markColor: Color = .yellow
 
     func makeUIView(context: Context) -> PageTextUIView {
         let view = PageTextUIView()
@@ -33,7 +36,8 @@ struct PageTextView: UIViewRepresentable {
     func updateUIView(_ view: PageTextUIView, context: Context) {
         view.page = PageTextUIView.Page(
             text: text, ruby: ruby, style: style, color: UIColor(color),
-            highlight: highlight, spokenWord: spokenWord, highlightColor: UIColor(highlightColor))
+            highlight: highlight, spokenWord: spokenWord, highlightColor: UIColor(highlightColor),
+            marks: marks, markColor: UIColor(markColor))
         view.accessibilityLabel = text
     }
 }
@@ -47,7 +51,12 @@ final class PageTextUIView: UIView {
         var highlight: Range<Int>?
         var spokenWord: Range<Int>?
         var highlightColor: UIColor = .tintColor
+        var marks: [Range<Int>] = []
+        var markColor: UIColor = .systemYellow
     }
+
+    /// How strongly a highlight is laid over the page.
+    static let markOpacity: CGFloat = 0.3
 
     var page: Page? {
         didSet {
@@ -77,6 +86,14 @@ final class PageTextUIView: UIView {
         context.scaleBy(x: 1, y: -1)
 
         let layout = PageLayout(attributed, size: bounds.size)
+        // The reader's highlights lie under the band that marks the cursor or the voice.
+        if !page.marks.isEmpty {
+            context.setFillColor(page.markColor.resolvedColor(with: traitCollection).withAlphaComponent(Self.markOpacity).cgColor)
+            for band in page.marks.flatMap({ layout.bands(for: $0) }) {
+                context.addPath(UIBezierPath(roundedRect: band.insetBy(dx: -2, dy: -1), cornerRadius: 3).cgPath)
+            }
+            context.fillPath()
+        }
         if let highlight = page.highlight {
             // Core Text does not draw background colours, so the band is filled in first.
             context.setFillColor(highlightColor.withAlphaComponent(0.22).cgColor)
@@ -96,6 +113,13 @@ final class PageTextUIView: UIView {
             attributed.addAttribute(.foregroundColor, value: highlightColor, range: NSRange(location: word.lowerBound, length: word.count))
         }
         let layout = GridLayout(attributed, style: page.style, size: bounds.size)
+        if !page.marks.isEmpty {
+            context.setFillColor(page.markColor.resolvedColor(with: traitCollection).withAlphaComponent(Self.markOpacity).cgColor)
+            for band in page.marks.flatMap({ layout.bands(for: $0) }) {
+                context.addPath(UIBezierPath(roundedRect: band.insetBy(dx: -1, dy: -1), cornerRadius: 3).cgPath)
+            }
+            context.fillPath()
+        }
         if let highlight = page.highlight {
             context.setFillColor(highlightColor.withAlphaComponent(0.22).cgColor)
             for band in layout.bands(for: highlight) {

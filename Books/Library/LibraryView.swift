@@ -5,6 +5,7 @@ import SwiftUIKit
 struct LibraryView: View {
     @Environment(\.theme) private var theme
     @Environment(LibraryStore.self) private var library
+    @Environment(MarkStore.self) private var marks
     @Binding var selection: Book.ID?
     @State private var isSearching = false
     @State private var isTraining = false
@@ -12,10 +13,10 @@ struct LibraryView: View {
 
     var body: some View {
         List(selection: $selection) {
-            if library.syncIsFull {
+            if library.syncIsFull || marks.syncIsFull {
                 Section {
                     Label {
-                        Text("Your library is too big to sync with iCloud. New changes stay on this device.")
+                        Text("Your library and its bookmarks, highlights and notes are too big to sync with iCloud. New changes stay on this device.")
                             .textStyle(.caption, color: .secondary)
                     } icon: {
                         Image(systemName: "exclamationmark.icloud")
@@ -33,6 +34,8 @@ struct LibraryView: View {
                 for offset in offsets {
                     if selection == books[offset].id { selection = nil }
                     library.remove(books[offset])
+                    // A book's highlights, notes and bookmarks go with it.
+                    marks.removeAll(in: books[offset].id)
                 }
             }
         }

@@ -9,6 +9,7 @@ struct ReaderView: View {
     @Environment(\.theme) private var theme
     @Environment(LibraryStore.self) private var library
     @Environment(ReadAloudModel.self) private var readAloud
+    @Environment(MarkStore.self) private var marks
     @Environment(\.lessonStore) private var lessons
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.furigana") private var showsFurigana = true
@@ -20,6 +21,9 @@ struct ReaderView: View {
     @State private var isChoosingVoice = false
     @State private var lookedUp: LookedUpWord?
     @State private var isLongPressing = false
+    @State private var isShowingMarks = false
+    /// The highlight whose note is being written.
+    @State private var notedMark: Mark?
 
     private let book: Book
 
@@ -42,6 +46,16 @@ struct ReaderView: View {
         .task { await model.load() }
         .onDisappear { if isReadingAloud { readAloud.stop() } }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
+        .sheet(isPresented: $isShowingMarks) {
+            MarksView(bookID: book.id, text: model.text, pageNumber: { model.pageNumber(containing: $0) }) { mark in
+                // The voice would carry on from where it was; the reader has gone elsewhere.
+                if isReadingAloud { readAloud.stop() }
+                model.moveCursor(to: mark.start)
+            }
+        }
+        .sheet(item: $notedMark) { mark in
+            NoteEditor(mark: mark, quote: MarkText.excerpt(for: mark, in: model.text))
+        }
         .alert("Reading aloud stopped", isPresented: voiceProblemIsShown, presenting: readAloud.voiceProblem(in: book.id)) { _ in
             Button("Try again") { toggleReadAloud() }
             Button("Choose a voice") { isChoosingVoice = true }
@@ -106,7 +120,9 @@ struct ReaderView: View {
                     color: theme.colors.text.primary,
                     highlight: model.range(highlight, onPage: page),
                     spokenWord: model.range(readAloud.wordRange(in: book.id), onPage: page),
-                    highlightColor: theme.colors.feedback.danger.onSurface)
+                    highlightColor: theme.colors.feedback.danger.onSurface,
+                    marks: marks.highlights(in: book.id).compactMap { model.range($0.range, onPage: page) },
+                    markColor: theme.colors.feedback.warning.onSurface)
                     .frame(width: layout.pageSize.width, height: layout.pageSize.height)
             }
         }
@@ -218,6 +234,11 @@ struct ReaderView: View {
 
     private var footer: some View {
         HStack {
+            if isBookmarked {
+                Image(systemName: "bookmark.fill")
+                    .accessibilityLabel("Bookmarked")
+                    .accessibilityIdentifier("reader.bookmarked")
+            }
             Text("Page \(model.pageNumber) of \(model.pages.count)")
                 .accessibilityIdentifier("reader.pageNumber")
             Spacer()
@@ -289,10 +310,69 @@ struct ReaderView: View {
                 .keyboardShortcut(.space, modifiers: [])
                 .accessibilityIdentifier("readAloud.playPause")
                 Button("Voice and speed", systemImage: "person.wave.2") { isChoosingVoice = true }
-                Spacer()
             }
+            marksMenu
+            Spacer()
             pageButton(forward: !isVertical, symbol: "chevron.right", key: .rightArrow)
         }
+    }
+
+    /// Bookmarks the page, highlights the sentence the cursor or the voice is in, and
+    /// opens the list of both.
+    private var marksMenu: some View {
+        Menu("Bookmarks and highlights", systemImage: isBookmarked ? "bookmark.fill" : "bookmark") {
+            switch bookmarksOnScreen.count {
+            case 0:
+                Button("Bookmark this page", systemImage: "bookmark") {
+                    if let range = model.rangeOnScreen { marks.addBookmark(at: range.lowerBound, in: book.id) }
+                }
+            case 1:
+                Button("Remove bookmark", systemImage: "bookmark.slash") {
+                    bookmarksOnScreen.first.map(marks.remove)
+                }
+            default:
+                // Bigger pages can hold bookmarks that were pages apart. The reader picks
+                // which to remove from the list, rather than losing them all to one tap.
+                Button("Remove a bookmark…", systemImage: "bookmark.slash") { isShowingMarks = true }
+            }
+            if let offset = markOffset, let existing = marks.highlight(at: offset, in: book.id) {
+                Button(existing.note == nil ? "Add a note" : "Edit note", systemImage: "square.and.pencil") {
+                    notedMark = existing
+                }
+                Button("Remove highlight", systemImage: "highlighter", role: .destructive) {
+                    marks.remove(existing)
+                }
+            } else if let sentence = markOffset.flatMap({ MarkText.sentence(at: $0, in: model.text, language: model.language) }) {
+                Button("Highlight sentence", systemImage: "highlighter") {
+                    marks.highlight(sentence, in: book.id)
+                }
+                Button("Highlight with a note", systemImage: "square.and.pencil") {
+                    notedMark = marks.highlight(sentence, in: book.id)
+                }
+            } else {
+                Button("Tap a word to highlight its sentence", systemImage: "highlighter") {}
+                    .disabled(true)
+            }
+            Divider()
+            Button("Show all", systemImage: "list.bullet") { isShowingMarks = true }
+        }
+        .disabled(model.state != .ready)
+        .accessibilityIdentifier("reader.marks")
+    }
+
+    /// Where a highlight is made: at the voice while reading aloud, else at the cursor
+    /// while its word is on screen. `nil` when the reader has not said where.
+    private var markOffset: Int? {
+        isReadingAloud ? readAloud.offset : model.cursorOnScreen?.lowerBound
+    }
+
+    /// The bookmarks on the pages showing.
+    private var bookmarksOnScreen: [Mark] {
+        model.rangeOnScreen.map { marks.bookmarks(in: $0, of: book.id) } ?? []
+    }
+
+    private var isBookmarked: Bool {
+        !bookmarksOnScreen.isEmpty
     }
 
     private func pageButton(forward: Bool, symbol: String, key: KeyEquivalent) -> some View {
