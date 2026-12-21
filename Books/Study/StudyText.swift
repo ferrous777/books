@@ -51,27 +51,22 @@ struct StudyText {
         (text as NSString).substring(with: NSRange(location: range.lowerBound, length: range.count))
     }
 
-    /// How much text either side of a sentence the model is shown. The on-device model's
-    /// window is small, and a little is enough to settle what a word means.
-    static let contextLength = 400
-    /// Japanese packs more into each character, and its lesson is longer, with every word
-    /// and kanji in it, so less of the model's small window can go on what surrounds.
-    static let japaneseContextLength = 80
+    /// How much of the book either side of a sentence is handed to the teacher. LanguageKit
+    /// cuts it down to what a lesson's request carries (`SentenceTeacher.contextLength`);
+    /// this only keeps a whole book from being copied for each sentence.
+    static let surroundingsLength = 2_000
 
-    /// The text around a sentence, with the sentence in square brackets, for the model to
-    /// settle its meaning with. `nil` when the sentence is all there is.
-    func context(for sentence: Range<Int>) -> String? {
+    /// The text just before and just after a sentence, for the teacher to settle its meaning
+    /// with. Either is empty at the start or the end of the book.
+    func surroundings(of sentence: Range<Int>) -> (before: String, after: String) {
         let string = text as NSString
-        let reach = JapaneseText.isJapanese(code: language) ? Self.japaneseContextLength : Self.contextLength
-        let start = string.rangeOfComposedCharacterSequence(at: max(sentence.lowerBound - reach, 0)).location
-        let limit = min(sentence.upperBound + reach, string.length)
+        let start = string.rangeOfComposedCharacterSequence(at: max(sentence.lowerBound - Self.surroundingsLength, 0)).location
+        let limit = min(sentence.upperBound + Self.surroundingsLength, string.length)
         let end = limit < string.length ? string.rangeOfComposedCharacterSequence(at: limit).location : limit
-        let before = Self.flattened(string.substring(with: NSRange(location: start, length: sentence.lowerBound - start)))
-        let after = Self.flattened(string.substring(with: NSRange(location: sentence.upperBound, length: end - sentence.upperBound)))
-        guard !before.isEmpty || !after.isEmpty else { return nil }
-        return [before, "[\(Self.flattened(self.string(in: sentence)))]", after]
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        return (
+            string.substring(with: NSRange(location: start, length: sentence.lowerBound - start)),
+            string.substring(with: NSRange(location: sentence.upperBound, length: end - sentence.upperBound))
+        )
     }
 
     /// Text on one line with single spaces, so a paragraph break does not read as part of it.

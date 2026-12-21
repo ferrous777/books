@@ -354,9 +354,14 @@ struct JapaneseStudyModelTests {
         let long = String(repeating: "吾輩は猫である。", count: 100)
         let study = StudyText(long, language: "ja")
         let sentence = study.sentence(at: 400)!
-        let context = study.context(for: sentence)!
-        #expect(context.utf16.count <= StudyText.japaneseContextLength * 2 + sentence.count + 4)
+        let (before, after) = study.surroundings(of: sentence)
+        let text = study.string(in: sentence)
+        let context = SentenceTeacher.context(of: text, before: before, after: after, language: .japanese)!
+        #expect(context.utf16.count <= SentenceTeacher.contextLength(for: .japanese) * 2 + sentence.count + 4)
         #expect(context.contains("[吾輩は猫である。]"))
-        #expect(StudyText(long).context(for: sentence)!.utf16.count > context.utf16.count)
+        #expect(SentenceTeacher.context(of: text, before: before, after: after, language: .english)!.utf16.count > context.utf16.count)
+        // One client serves both languages; the Japanese lesson is given longer to arrive.
+        #expect(StudyLanguage.lessonTimeout(for: .japanese) > StudyLanguage.lessonTimeout(for: .english))
+        #expect(StudyLanguage.teacher(for: .japanese, dictionary: nil).language == .japanese)
     }
 }

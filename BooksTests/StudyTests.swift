@@ -74,20 +74,35 @@ struct StudyTextTests {
         ])
     }
 
+    /// The request's context as the teacher builds it from the text books hands over.
+    private func context(in study: StudyText, for sentence: Range<Int>, language: TextLanguage = .english) -> String? {
+        let (before, after) = study.surroundings(of: sentence)
+        return SentenceTeacher.context(of: study.string(in: sentence), before: before, after: after, language: language)
+    }
+
     @Test func givesTheTextAroundASentenceAsContext() throws {
         let second = try #require(study.sentence(at: 30))
-        #expect(study.context(for: second)
+        #expect(study.surroundings(of: second).before == "It was the best of times. ")
+        #expect(context(in: study, for: second)
             == "It was the best of times. [It was the worst of times.] Mr. Darcy bowed. “Stop!” he cried. The end.")
         let only = StudyText("Alone.")
-        #expect(only.context(for: 0..<6) == nil)
+        #expect(only.surroundings(of: 0..<6) == ("", ""))
+        #expect(context(in: only, for: 0..<6) == nil)
 
         let long = String(repeating: "Filler words here. ", count: 60) + "Here it is. "
             + String(repeating: "More follows after. ", count: 60)
         let studied = StudyText(long)
         let range = try #require(studied.sentence(at: (long as NSString).range(of: "Here").location))
-        let context = try #require(studied.context(for: range))
+        let context = try #require(context(in: studied, for: range))
         #expect(context.contains("here. [Here it is.] More"))
-        #expect(context.utf16.count <= range.count + 2 * StudyText.contextLength + 4)
+        #expect(context.utf16.count <= range.count + 2 * SentenceTeacher.contextLength(for: .english) + 4)
+        // books hands over more than a request carries, and never the whole book.
+        let around = studied.surroundings(of: range)
+        #expect(around.before.utf16.count == range.lowerBound && around.after.utf16.count == long.utf16.count - range.upperBound)
+        let book = StudyText(String(repeating: long, count: 4))
+        let middle = try #require(book.sentence(at: long.utf16.count * 2))
+        let slice = book.surroundings(of: middle)
+        #expect(slice.before.utf16.count == StudyText.surroundingsLength && slice.after.utf16.count == StudyText.surroundingsLength)
     }
 }
 
