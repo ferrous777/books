@@ -15,6 +15,10 @@ An iPhone and iPad e-reader for public-domain books, in English and in Japanese.
 - **iPhone and iPad:** on iPhone the library and reader are separate screens. On iPad the library is a sidebar beside the reader, the reader shows two pages side by side when it is wide enough in landscape, and each window opens its own book.
 - **Sync:** the library and reading positions sync through iCloud's key-value store. A place is saved as a position in the text, not a page number, so it lands on the same words on a different screen. Book text is not synced; each device downloads its own copy on first open.
 
+## Privacy
+
+Books tracks nobody and collects nothing. It sends search terms to Open Library, and searches a downloaded copy of Aozora Bunko's catalogue on your device. Book text is downloaded from Project Gutenberg, the Internet Archive and Aozora Bunko; none of them is told who you are. Your library and reading positions sync through your own iCloud. Study lessons and notes are written on the device and saved there, and are not synced. `Books/PrivacyInfo.xcprivacy` says the same for the App Store: no tracking, no data collected, and `UserDefaults` used only by the app itself (reason CA92.1).
+
 ## Build
 
 Install `git-lfs` before cloning (`brew install git-lfs`, then `git lfs install`): the Japanese dictionary, `Books/Resources/dictionary.sqlite` (71.5 MB), is stored with Git LFS, and so are files in SpeechKit. Without it the clone holds a small pointer file in the dictionary's place; the app then says the dictionary cannot be read, and `git lfs pull` fetches it.

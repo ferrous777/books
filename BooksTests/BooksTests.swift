@@ -549,3 +549,21 @@ struct ReaderModelTests {
         #expect(model.state == .failed)
     }
 }
+
+/// The privacy manifest ships in the app and declares what the App Store needs.
+struct PrivacyManifestTests {
+    @Test func theAppCarriesItsPrivacyManifest() throws {
+        let url = try #require(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"), "PrivacyInfo.xcprivacy is in the app")
+        let manifest = try #require(
+            try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
+        #expect(manifest["NSPrivacyTracking"] as? Bool == false)
+        #expect(manifest["NSPrivacyTrackingDomains"] == nil, "an empty list can be rejected (ITMS-91064)")
+        #expect((manifest["NSPrivacyCollectedDataTypes"] as? [Any])?.isEmpty == true)
+        let apis = try #require(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+        // UserDefaults is the only API in the app's own code that needs a reason.
+        #expect(apis.count == 1)
+        let defaults = try #require(apis.first { $0["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategoryUserDefaults" },
+                                    "UserDefaults holds the library and settings, so its reason is declared")
+        #expect(defaults["NSPrivacyAccessedAPITypeReasons"] as? [String] == ["CA92.1"])
+    }
+}
