@@ -13,6 +13,7 @@
 		B00C5A0000000000000000B7 /* SpeechKitUI in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000B4 /* SpeechKitUI */; };
 		B00C5A0000000000000000C5 /* AIKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000C4 /* AIKit */; };
 		B00C5A0000000000000000D3 /* LanguageKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000D2 /* LanguageKit */; };
+		B00C5A0000000000000000D5 /* LanguageKitDictionary in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000D4 /* LanguageKitDictionary */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -54,6 +55,7 @@
 				B00C5A0000000000000000B7 /* SpeechKitUI in Frameworks */,
 				B00C5A0000000000000000C5 /* AIKit in Frameworks */,
 				B00C5A0000000000000000D3 /* LanguageKit in Frameworks */,
+				B00C5A0000000000000000D5 /* LanguageKitDictionary in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -111,6 +113,7 @@
 				B00C5A0000000000000000B4 /* SpeechKitUI */,
 				B00C5A0000000000000000C4 /* AIKit */,
 				B00C5A0000000000000000D2 /* LanguageKit */,
+				B00C5A0000000000000000D4 /* LanguageKitDictionary */,
 			);
 			productName = Books;
 			productReference = 8E417D1A29B51A5300B2B3E1 /* Books.app */;
@@ -508,7 +511,7 @@
 			repositoryURL = "https://github.com/ferrous777/LanguageKit.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 1.0.0;
+				minimumVersion = 1.1.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -543,6 +546,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B00C5A0000000000000000D1 /* XCRemoteSwiftPackageReference "LanguageKit" */;
 			productName = LanguageKit;
+		};
+		B00C5A0000000000000000D4 /* LanguageKitDictionary */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B00C5A0000000000000000D1 /* XCRemoteSwiftPackageReference "LanguageKit" */;
+			productName = LanguageKitDictionary;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

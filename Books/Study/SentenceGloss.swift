@@ -1,3 +1,4 @@
+import LanguageKitDictionary
 import Foundation
 
 /// What the dictionary says of one sentence: each word and each kanji in it. Made
