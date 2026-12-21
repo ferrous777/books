@@ -53,3 +53,18 @@ enum VoiceModelStatus: Equatable {
         }
     }
 }
+
+extension VoiceModelStatus {
+    /// A voice to speak with at once when the saved one is a neural voice whose model is
+    /// not on the device: the best installed system voice. `nil` when the saved voice can
+    /// speak now, and when there is no other. The saved choice is left as it is, so the
+    /// neural voice speaks again once its model is here.
+    ///
+    /// For speech that should not wait on a download or fail without one, such as study
+    /// mode's, which has no place to show the download.
+    @MainActor
+    static func standIn(for language: String, speaker: Speaker, model: @MainActor () -> KokoroModel.State) -> SpeechKitVoice? {
+        guard KokoroVoice.isKokoro(speaker.preferences.voiceIdentifier(for: language)), model() != .ready else { return nil }
+        return speaker.catalog.voices(for: language).first { !$0.isNeural }
+    }
+}

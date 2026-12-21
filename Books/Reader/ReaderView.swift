@@ -335,14 +335,14 @@ struct ReaderView: View {
     private var voiceSheet: some View {
         VoiceSettingsView(
             language: speechLanguage, preferences: readAloud.speaker.preferences, catalog: readAloud.speaker.catalog)
+            .onChange(of: readAloud.speaker.preferences.voiceIdentifier(for: speechLanguage)) { _, _ in
+                if isReadingAloud { readAloud.voiceChanged() }
+            }
     }
 
-    /// The state of the chosen voice's model while this book is read aloud: a neural voice
-    /// says nothing until its model has been downloaded.
+    /// The state of the model for the voice reading this book aloud.
     private var voiceDownload: VoiceModelStatus {
-        guard isReadingAloud else { return .none }
-        return VoiceModelStatus(
-            voiceID: readAloud.speaker.preferences.voiceIdentifier(for: speechLanguage), model: KokoroModel.shared.state)
+        isReadingAloud ? readAloud.voiceDownload : .none
     }
 
     private func apply(_ layout: SpreadLayout) {

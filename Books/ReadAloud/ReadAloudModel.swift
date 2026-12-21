@@ -73,9 +73,10 @@ final class ReadAloudModel {
     @ObservationIgnored private var nextParagraph = 0
     /// Sentences of the paragraphs already opened that are still to be handed to the speaker.
     @ObservationIgnored private var waitingSentences: [Range<Int>] = []
-    /// The piece each queued request speaks, as a range in the book, and where in the book
-    /// speaking it starts: later than the piece when reading began part-way through it.
-    @ObservationIgnored private var queued: [UUID: (range: Range<Int>, from: Int)] = [:]
+    /// The piece each queued request speaks, as a range in the book, where in the book
+    /// speaking it starts (later than the piece when reading began part-way through it),
+    /// and the voice it was queued with, which a change of voice afterwards does not alter.
+    @ObservationIgnored private var queued: [UUID: (range: Range<Int>, from: Int, voiceID: String?)] = [:]
     @ObservationIgnored private var listener: Task<Void, Never>?
     /// The longest piece handed to the voice at once. Shrinks for the rest of a reading
     /// when the voice cannot speak a piece, as a neural voice cannot past its limit.
@@ -234,9 +235,30 @@ final class ReadAloudModel {
             let start = max((offset ?? range.lowerBound) - range.lowerBound, 0)
             offset = nil
             if let id = speaker.enqueue(sentence, language: language, startingAt: start) {
-                queued[id] = (range, range.lowerBound + start)
+                queued[id] = (range, range.lowerBound + start, voiceID(ofRequest: id))
             }
         }
+    }
+
+    /// The voice the speaker settled on for a request when it was queued.
+    private func voiceID(ofRequest id: UUID) -> String? {
+        let request = speaker.current?.id == id ? speaker.current : speaker.pending.first { $0.id == id }
+        return request?.voice?.id
+    }
+
+    /// The state of the model for the voice now speaking, or about to: a neural voice says
+    /// nothing until its model has been downloaded.
+    var voiceDownload: VoiceModelStatus {
+        guard isActive, let request = speaker.current else { return .none }
+        return VoiceModelStatus(voiceID: request.voice?.id, model: voiceModelState())
+    }
+
+    /// The reader chose another voice. A reading that is silent while its voice's model
+    /// downloads starts again from its place with the new voice, rather than waiting for a
+    /// voice the reader has given up on. Otherwise the change takes effect as the queue turns over.
+    func voiceChanged() {
+        guard voiceDownload.isWaiting else { return }
+        seek(to: offset, jumped: false)
     }
 
     /// Drops what is queued and reads on from a place in the book.
@@ -252,13 +274,12 @@ final class ReadAloudModel {
 
     /// The voice could not speak a piece. Rather than skip it, read it again in smaller
     /// pieces from where speaking it began, and stop there if the voice keeps failing.
-    private func recover(from piece: Range<Int>, at start: Int) {
+    private func recover(from piece: Range<Int>, at start: Int, voiceID: String?) {
         failures[start, default: 0] += 1
         let attempts = failures[start, default: 0]
         // A neural voice whose model is not here fails because the download did. Trying
         // again starts another download, so stop and say why instead of going quiet.
-        let download = VoiceModelStatus(
-            voiceID: speaker.preferences.voiceIdentifier(for: language), model: voiceModelState())
+        let download = VoiceModelStatus(voiceID: voiceID, model: voiceModelState())
         if case .failed(let message) = download {
             voiceProblem = bookID.map { VoiceProblem(bookID: $0, message: message) }
         } else if attempts >= Self.failuresBeforeStopping, download.isWaiting {
@@ -319,7 +340,7 @@ final class ReadAloudModel {
             // is one the voice gave up on.
             guard let piece = queued[id] else { return }
             wordRange = nil
-            recover(from: piece.range, at: piece.from)
+            recover(from: piece.range, at: piece.from, voiceID: piece.voiceID)
         case .queueFinished:
             // Nothing left to read: the end of the book.
             if queued.isEmpty, waitingSentences.isEmpty, nextParagraph >= paragraphs.count {
