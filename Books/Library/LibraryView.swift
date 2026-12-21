@@ -5,6 +5,7 @@ import SwiftUIKit
 struct LibraryView: View {
     @Environment(\.theme) private var theme
     @Environment(LibraryStore.self) private var library
+    @Environment(MarkStore.self) private var marks
     @Binding var selection: Book.ID?
     @State private var isSearching = false
     @State private var isTraining = false
@@ -33,6 +34,8 @@ struct LibraryView: View {
                 for offset in offsets {
                     if selection == books[offset].id { selection = nil }
                     library.remove(books[offset])
+                    // A book's highlights, notes and bookmarks go with it.
+                    marks.removeAll(in: books[offset].id)
                 }
             }
         }
