@@ -13,10 +13,10 @@ struct LibraryView: View {
 
     var body: some View {
         List(selection: $selection) {
-            if library.syncIsFull {
+            if library.syncIsFull || marks.syncIsFull {
                 Section {
                     Label {
-                        Text("Your library is too big to sync with iCloud. New changes stay on this device.")
+                        Text("Your library and its bookmarks, highlights and notes are too big to sync with iCloud. New changes stay on this device.")
                             .textStyle(.caption, color: .secondary)
                     } icon: {
                         Image(systemName: "exclamationmark.icloud")

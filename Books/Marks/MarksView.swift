@@ -101,6 +101,8 @@ struct NoteEditor: View {
     /// The highlighted words, shown above the note.
     let quote: String
     @State private var note: String
+    /// True once saving found the highlight gone, removed on another device meanwhile.
+    @State private var isGone = false
     @FocusState private var isWriting: Bool
 
     init(mark: Mark, quote: String) {
@@ -112,6 +114,14 @@ struct NoteEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                if isGone {
+                    Section {
+                        Label("This highlight was removed on another device, so the note could not be saved. It is still here to copy.",
+                              systemImage: "exclamationmark.triangle")
+                            .textStyle(.caption, color: .danger)
+                            .accessibilityIdentifier("note.gone")
+                    }
+                }
                 Section {
                     Text(quote)
                         .textStyle(.caption, color: .secondary)
@@ -126,7 +136,7 @@ struct NoteEditor: View {
                         Text("A note holds \(Mark.noteLimit) characters. This one will be cut short.")
                     }
                 }
-                if mark.note != nil {
+                if mark.note != nil, !isGone {
                     Section {
                         Button("Remove note", role: .destructive) {
                             marks.setNote(nil, for: mark)
@@ -143,9 +153,14 @@ struct NoteEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        marks.setNote(note, for: mark)
-                        dismiss()
+                        // A note that cannot be saved stays on screen, not lost with the sheet.
+                        if marks.setNote(note, for: mark) {
+                            dismiss()
+                        } else {
+                            isGone = true
+                        }
                     }
+                    .disabled(isGone)
                 }
             }
             .onAppear { isWriting = true }

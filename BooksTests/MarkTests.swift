@@ -79,7 +79,7 @@ struct MarkStoreTests {
     @Test func highlightsAndBookmarksAreKeptInTextOrder() {
         let marks = makeMarks(sync: LocalKeyValueSync())
         marks.highlight(200..<240, in: book)
-        marks.toggleBookmark(at: 100, onScreen: 100..<180, in: book)
+        marks.addBookmark(at: 100, in: book)
         marks.highlight(10..<40, in: book)
 
         #expect(marks.marks(in: book).map(\.start) == [10, 100, 200])
@@ -115,15 +115,36 @@ struct MarkStoreTests {
         #expect(marks.highlights(in: book).map(\.range) == [10..<80, 80..<90])
     }
 
-    @Test func aBookmarkIsToggledForThePagesOnScreen() {
+    @Test func aBookmarkBelongsToThePagesThatShowItsPlace() {
         let marks = makeMarks(sync: LocalKeyValueSync())
-        #expect(marks.toggleBookmark(at: 1_000, onScreen: 1_000..<1_800, in: book))
-        #expect(marks.bookmarks(in: 1_000..<1_800, of: book).count == 1)
+        let mark = marks.addBookmark(at: 1_000, in: book)
+        #expect(marks.bookmarks(in: 1_000..<1_800, of: book) == [mark])
         #expect(marks.bookmarks(in: 0..<1_000, of: book).isEmpty)
-
         // A bigger page shows the same place part-way down: it is still that page's bookmark.
-        #expect(!marks.toggleBookmark(at: 600, onScreen: 600..<2_000, in: book))
-        #expect(marks.bookmarks(in: book).isEmpty)
+        #expect(marks.bookmarks(in: 600..<2_000, of: book) == [mark])
+        #expect(marks.addBookmark(at: 1_000, in: book).id == mark.id, "the same place is bookmarked once")
+        #expect(marks.addBookmark(at: -5, in: book).start == 0)
+
+        marks.remove(mark)
+        #expect(marks.bookmarks(in: 600..<2_000, of: book).isEmpty)
+        #expect(marks.bookmarks(in: book).map(\.start) == [0])
+    }
+
+    /// Two pages bookmarked on a phone can share a spread on a tablet. Removing one there
+    /// leaves the other, on both devices.
+    @Test func removingOneOfTwoBookmarksOnASpreadKeepsTheOther() throws {
+        let sync = LocalKeyValueSync()
+        let phone = makeMarks(sync: sync)
+        let first = phone.addBookmark(at: 1_000, in: book)
+        let second = phone.addBookmark(at: 1_900, in: book)
+        let tablet = makeMarks(sync: sync)
+        let onSpread = tablet.bookmarks(in: 800..<2_600, of: book)
+        #expect(onSpread.map(\.id) == [first.id, second.id])
+
+        tablet.remove(try #require(onSpread.first))
+        phone.mergeFromSync()
+        #expect(tablet.bookmarks(in: book).map(\.id) == [second.id])
+        #expect(phone.bookmarks(in: book).map(\.id) == [second.id])
     }
 
     @Test func notesAreWrittenChangedAndRemoved() throws {
@@ -138,9 +159,8 @@ struct MarkStoreTests {
         #expect(marks.highlights(in: book).count == 1, "the highlight stays")
 
         // A bookmark takes no note.
-        marks.toggleBookmark(at: 0, onScreen: 0..<5, in: book)
-        let bookmark = try #require(marks.bookmarks(in: book).first)
-        marks.setNote("no", for: bookmark)
+        let bookmark = marks.addBookmark(at: 0, in: book)
+        #expect(!marks.setNote("no", for: bookmark))
         #expect(marks.bookmarks(in: book).first?.note == nil)
     }
 
@@ -163,7 +183,7 @@ struct MarkStoreTests {
         let phone = makeMarks(sync: sync)
         let mark = try #require(phone.highlight(4_321..<4_400, in: book))
         phone.setNote("from the phone", for: mark)
-        phone.toggleBookmark(at: 9_000, onScreen: 9_000..<9_500, in: book)
+        phone.addBookmark(at: 9_000, in: book)
 
         let tablet = makeMarks(sync: sync)
         #expect(tablet.highlights(in: book).map(\.range) == [4_321..<4_400])
@@ -235,17 +255,91 @@ struct MarkStoreTests {
 
     @Test func removingABookRemovesItsMarks() {
         let sync = LocalKeyValueSync()
-        let phone = makeMarks(sync: sync)
+        var time = Date(timeIntervalSince1970: 1_000)
+        let phone = makeMarks(sync: sync, clock: { time })
         phone.highlight(10..<40, in: book)
-        phone.toggleBookmark(at: 0, onScreen: 0..<5, in: book)
+        phone.addBookmark(at: 0, in: book)
         phone.highlight(10..<40, in: "other")
-        let tablet = makeMarks(sync: sync)
+        let tablet = makeMarks(sync: sync, clock: { time })
 
+        time = Date(timeIntervalSince1970: 2_000)
         phone.removeAll(in: book)
         tablet.mergeFromSync()
         #expect(phone.marks(in: book).isEmpty)
         #expect(tablet.marks(in: book).isEmpty)
         #expect(tablet.marks(in: "other").count == 1)
+    }
+
+    /// The tablet's note had not reached the phone when the phone removed the book. It is
+    /// removed all the same, and does not come back when the book is added again.
+    @Test func removingABookRemovesMarksThisDeviceHadNotHeardOf() throws {
+        let shared = LocalKeyValueSync()
+        var time = Date(timeIntervalSince1970: 1_000)
+        // The phone is out of touch: it has a store of its own until it catches up.
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        defer { defaults.removePersistentDomain(forName: name) }
+        let offlinePhone = makeMarks(sync: LocalKeyValueSync(), clock: { time }, defaults: defaults)
+        let tablet = makeMarks(sync: shared, clock: { time })
+        let mark = try #require(tablet.highlight(10..<40, in: book))
+        tablet.setNote("written on the tablet", for: mark)
+
+        time = Date(timeIntervalSince1970: 2_000)
+        offlinePhone.removeAll(in: book)
+        #expect(offlinePhone.cleared[book] == time, "recorded though the phone had no marks to remove")
+
+        // Back in touch: the removal reaches the store, and the note does not reach the phone.
+        let phone = makeMarks(sync: shared, clock: { time }, defaults: defaults)
+        #expect(phone.marks(in: book).isEmpty)
+        let stored = try #require(shared.allRecords()["marks.\(book)"])
+        #expect(!String(decoding: stored, as: UTF8.self).contains("written on the tablet"), "the note is gone from the store")
+        tablet.mergeFromSync()
+        #expect(tablet.marks(in: book).isEmpty)
+
+        // The book is added again: only marks made since survive, everywhere.
+        time = Date(timeIntervalSince1970: 3_000)
+        phone.highlight(50..<60, in: book)
+        tablet.mergeFromSync()
+        #expect(phone.highlights(in: book).map(\.range) == [50..<60])
+        #expect(tablet.highlights(in: book).map(\.range) == [50..<60])
+        #expect(makeMarks(sync: shared, clock: { time }).highlights(in: book).map(\.range) == [50..<60])
+    }
+
+    /// A mark changed on another device after the book was removed here is a mark in the
+    /// book added back, and is kept.
+    @Test func aMarkMadeAfterTheBookWasRemovedIsKept() {
+        let sync = LocalKeyValueSync()
+        var time = Date(timeIntervalSince1970: 1_000)
+        let phone = makeMarks(sync: sync, clock: { time })
+        let tablet = makeMarks(sync: sync, clock: { time })
+        phone.highlight(10..<40, in: book)
+        time = Date(timeIntervalSince1970: 2_000)
+        phone.removeAll(in: book)
+        time = Date(timeIntervalSince1970: 3_000)
+        tablet.highlight(70..<90, in: book)
+        phone.mergeFromSync()
+        #expect(tablet.highlights(in: book).map(\.range) == [70..<90])
+        #expect(phone.highlights(in: book).map(\.range) == [70..<90])
+    }
+
+    /// The note editor is told when its highlight has gone, so the draft is not lost unseen.
+    @Test func savingANoteOnAHighlightRemovedElsewhereSaysSo() throws {
+        let sync = LocalKeyValueSync()
+        let phone = makeMarks(sync: sync)
+        let mark = try #require(phone.highlight(10..<40, in: book))
+        let tablet = makeMarks(sync: sync)
+        // The phone's editor is open on the highlight when the tablet removes it.
+        tablet.remove(mark)
+        phone.mergeFromSync()
+        #expect(phone.current(mark) == nil)
+        #expect(!phone.setNote("a draft", for: mark), "nothing was saved, and the editor is told")
+        #expect(phone.marks(in: book).isEmpty)
+        // An ordinary save says it worked, as does one that changes nothing.
+        let other = try #require(phone.highlight(50..<60, in: book))
+        #expect(phone.setNote("kept", for: other))
+        #expect(phone.setNote("kept", for: other))
+        #expect(phone.current(other)?.note == "kept")
     }
 
     @Test func oldRemovalsAreForgottenEverywhere() throws {
@@ -268,7 +362,22 @@ struct MarkStoreTests {
         #expect(tablet.marks(in: book).isEmpty)
     }
 
-    @Test func aFullStoreIsReportedAndMarksStayOnTheDevice() {
+    @Test func anOldClearingIsForgottenToo() {
+        let sync = LocalKeyValueSync()
+        var time = Date(timeIntervalSince1970: 1_000_000)
+        let phone = makeMarks(sync: sync, clock: { time })
+        phone.highlight(10..<40, in: book)
+        phone.removeAll(in: book)
+        #expect(sync.allRecords()["marks.\(book)"] != nil, "the clearing is kept, to sync")
+        #expect(phone.records[book] == nil, "with no marks under it")
+
+        time = time.addingTimeInterval(LibraryStore.deletionRetention + 60)
+        phone.mergeFromSync()
+        #expect(phone.cleared.isEmpty)
+        #expect(sync.allRecords().isEmpty)
+    }
+
+    @Test func aFullStoreIsReportedAndMarksStayOnTheDevice() throws {
         let sync = LocalKeyValueSync(capacity: 1)
         let marks = makeMarks(sync: sync)
         marks.highlight(10..<40, in: book)
@@ -277,9 +386,14 @@ struct MarkStoreTests {
         #expect(marks.syncIsFull)
         #expect(marks.highlights(in: "second").count == 1, "the mark is kept here all the same")
 
-        // A change to a book the store already holds still goes up, and clears the warning.
+        // A change to a book the store already holds still goes up.
         marks.highlight(100..<140, in: book)
-        #expect(!marks.syncIsFull)
+        let sent = try #require(sync.allRecords()["marks.\(book)"])
+        #expect(try JSONDecoder().decode(MarkStore.BookRecord.self, from: sent).marks.count == 2)
+        // Merging tries the refused book again, and is refused again.
+        marks.mergeFromSync()
+        #expect(marks.syncIsFull)
+        #expect(sync.allRecords().count == 1)
     }
 
     @Test func theLibrarysRecordsAreLeftAlone() async throws {
@@ -330,7 +444,7 @@ struct ReaderMarkTests {
         model.turn(by: 3)
         let screen = try #require(model.rangeOnScreen)
         #expect(screen == model.pages[3])
-        #expect(marks.toggleBookmark(at: screen.lowerBound, onScreen: screen, in: model.bookID))
+        marks.addBookmark(at: screen.lowerBound, in: model.bookID)
         #expect(model.pageNumber(containing: screen.lowerBound) == 4)
 
         // Bigger pages, two at a time: the bookmark is on whichever spread holds its words.

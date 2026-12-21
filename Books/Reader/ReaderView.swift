@@ -321,9 +321,19 @@ struct ReaderView: View {
     /// opens the list of both.
     private var marksMenu: some View {
         Menu("Bookmarks and highlights", systemImage: isBookmarked ? "bookmark.fill" : "bookmark") {
-            Button(isBookmarked ? "Remove bookmark" : "Bookmark this page",
-                   systemImage: isBookmarked ? "bookmark.slash" : "bookmark") {
-                toggleBookmark()
+            switch bookmarksOnScreen.count {
+            case 0:
+                Button("Bookmark this page", systemImage: "bookmark") {
+                    if let range = model.rangeOnScreen { marks.addBookmark(at: range.lowerBound, in: book.id) }
+                }
+            case 1:
+                Button("Remove bookmark", systemImage: "bookmark.slash") {
+                    bookmarksOnScreen.first.map(marks.remove)
+                }
+            default:
+                // Bigger pages can hold bookmarks that were pages apart. The reader picks
+                // which to remove from the list, rather than losing them all to one tap.
+                Button("Remove a bookmark…", systemImage: "bookmark.slash") { isShowingMarks = true }
             }
             if let offset = markOffset, let existing = marks.highlight(at: offset, in: book.id) {
                 Button(existing.note == nil ? "Add a note" : "Edit note", systemImage: "square.and.pencil") {
@@ -356,14 +366,13 @@ struct ReaderView: View {
         isReadingAloud ? readAloud.offset : model.cursorOnScreen?.lowerBound
     }
 
-    /// True when a bookmark is on the pages showing.
-    private var isBookmarked: Bool {
-        model.rangeOnScreen.map { !marks.bookmarks(in: $0, of: book.id).isEmpty } ?? false
+    /// The bookmarks on the pages showing.
+    private var bookmarksOnScreen: [Mark] {
+        model.rangeOnScreen.map { marks.bookmarks(in: $0, of: book.id) } ?? []
     }
 
-    private func toggleBookmark() {
-        guard let range = model.rangeOnScreen else { return }
-        marks.toggleBookmark(at: range.lowerBound, onScreen: range, in: book.id)
+    private var isBookmarked: Bool {
+        !bookmarksOnScreen.isEmpty
     }
 
     private func pageButton(forward: Bool, symbol: String, key: KeyEquivalent) -> some View {
