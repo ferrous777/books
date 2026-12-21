@@ -38,21 +38,20 @@ Tests use fixed books and local storage; they never touch the network or iCloud.
 | `Books/Resources` | the Japanese dictionary, and the table of JIS X 0213 characters Aozora's files refer to |
 | `Books/Focus` | focus mode |
 | `Books/ReadAloud` | reading aloud through SpeechKit |
-| `Books/Study` | study mode: sentence stepping, explanations through LanguageKit, the Japanese dictionary, and the saved explanations |
+| `Books/Study` | study mode: sentence stepping, explanations through LanguageKit, word and kanji notes from LanguageKit's dictionary reader, and the saved explanations |
 | `Books/Training` | speed-reading exercises and progress |
 | `Books/Sync` | the key-value sync store |
 | `BooksTests` | unit tests |
-| `tools/dictionary` | builds the Japanese dictionary (below) |
 | `tools/jisx0213` | makes the JIS X 0213 table |
 
 ## The Japanese dictionary
 
-`Books/Resources/dictionary.sqlite` is built by `tools/dictionary` from the EDRDG's JMdict and KANJIDIC2 files, and is copied into the app as it is; the app opens it read-only. To rebuild it, download `JMdict_e.gz` and `kanjidic2.xml.gz` (links below) and run:
+`Books/Resources/dictionary.sqlite` is read by `LanguageKitDictionary`, a library in [LanguageKit](https://github.com/ferrous777/LanguageKit) (1.1.0 or later); the app opens it read-only with `JapaneseDictionary.bundled()`. The file is built from the EDRDG's JMdict and KANJIDIC2 files by the tool in LanguageKit's [`Tools/dictionary`](https://github.com/ferrous777/LanguageKit/tree/main/Tools/dictionary), and is copied into the app as it is. To rebuild it, download `JMdict_e.gz` and `kanjidic2.xml.gz` (links below) and run, in a clone of LanguageKit:
 
 ```sh
-cd tools/dictionary
+cd Tools/dictionary
 cargo run --release -- --jmdict JMdict_e.gz --kanjidic kanjidic2.xml.gz \
-  --out ../../Books/Resources/dictionary.sqlite --app
+  --out <path to books>/Books/Resources/dictionary.sqlite --app
 ```
 
 `--app` builds the copy for the app: it leaves out the English full-text index, which the app never searches (71.5 MB against 90.5 MB), and adds `kanji_words`, the commonest words written with each kanji. Commit the result as usual; `.gitattributes` sends it to Git LFS.

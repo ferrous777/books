@@ -1,3 +1,4 @@
+import LanguageKitDictionary
 import SwiftUI
 import SwiftUIKit
 
@@ -5,7 +6,7 @@ import SwiftUIKit
 struct CreditsView: View {
     @Environment(\.dismiss) private var dismiss
     /// The app's dictionary, or why it cannot be used.
-    var dictionary = JapaneseDictionary.bundled
+    var dictionary = JapaneseDictionary.shared
 
     var body: some View {
         NavigationStack {

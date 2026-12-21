@@ -1,5 +1,6 @@
 import AIKit
 import LanguageKit
+import LanguageKitDictionary
 import Foundation
 import SpeechKit
 import SpeechKitPlayback
@@ -18,7 +19,7 @@ struct JapaneseDictionaryTests {
     let dictionary: JapaneseDictionary
 
     init() throws {
-        dictionary = try JapaneseDictionary.bundled.get()
+        dictionary = try JapaneseDictionary.shared.get()
     }
 
     @Test func theDatabaseIsInTheAppAndCarriesItsCredit() throws {
@@ -255,7 +256,7 @@ struct JapaneseStudyModelTests {
             systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
     }
 
-    private func model(dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.bundled) -> StudyModel {
+    private func model(dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.shared) -> StudyModel {
         StudyModel(
             bookID: Self.bookID, speaker: speaker, store: store,
             teacher: { SentenceTeacher(language: $0, client: AIClient(cache: nil, availability: { .unavailable(.notEnabled) })) },

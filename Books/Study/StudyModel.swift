@@ -1,5 +1,6 @@
 import AIKit
 import LanguageKit
+import LanguageKitDictionary
 import Foundation
 import NaturalLanguage
 import Observation
@@ -171,7 +172,7 @@ final class StudyModel {
         bookID: String, speaker: Speaker, store: LessonStore,
         stopOtherSpeech: @escaping @MainActor () -> Void = {},
         teacher: @escaping @MainActor (TextLanguage, (any DictionaryLookup)?) -> SentenceTeacher = StudyLanguage.teacher(for:dictionary:),
-        dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.bundled
+        dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.shared
     ) {
         self.dictionary = dictionary
         self.bookID = bookID
@@ -186,7 +187,7 @@ final class StudyModel {
         bookID: String, speaker: Speaker, store: LessonStore,
         stopOtherSpeech: @escaping @MainActor () -> Void = {},
         teacher: @escaping @MainActor (TextLanguage) -> SentenceTeacher,
-        dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.bundled
+        dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.shared
     ) {
         self.init(
             bookID: bookID, speaker: speaker, store: store, stopOtherSpeech: stopOtherSpeech,
