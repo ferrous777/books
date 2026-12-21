@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Books
 
 struct BookTextTests {
@@ -565,5 +566,47 @@ struct PrivacyManifestTests {
         let defaults = try #require(apis.first { $0["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategoryUserDefaults" },
                                     "UserDefaults holds the library and settings, so its reason is declared")
         #expect(defaults["NSPrivacyAccessedAPITypeReasons"] as? [String] == ["CA92.1"])
+    }
+}
+
+/// The launch screen has the paper colour, so the app never flashes white, and About says
+/// which version this is and carries the licences of what the app is built with.
+@MainActor
+struct LaunchAndAboutTests {
+    @Test func theLaunchScreenIsPaperInLightAndDark() throws {
+        let launch = try #require(Bundle.main.object(forInfoDictionaryKey: "UILaunchScreen") as? [String: Any])
+        let name = try #require(launch["UIColorName"] as? String)
+        let color = try #require(UIColor(named: name), "the launch colour \(name) is in the app's asset catalogue")
+        func brightness(_ style: UIUserInterfaceStyle) -> CGFloat {
+            var white: CGFloat = 0
+            color.resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).getWhite(&white, alpha: nil)
+            return white
+        }
+        // Cream paper in light mode, dark paper in dark mode: never white, never black.
+        #expect((0.85..<1).contains(brightness(.light)))
+        #expect((0.05..<0.2).contains(brightness(.dark)))
+    }
+
+    @Test func aboutShowsTheVersionAndBuild() {
+        #expect(CreditsView.versionLine(info: ["CFBundleName": "Books", "CFBundleShortVersionString": "1.2", "CFBundleVersion": "34"]) == "Books 1.2 (34)")
+        #expect(CreditsView.versionLine(info: ["CFBundleName": "Books", "CFBundleShortVersionString": "1.2"]) == "Books 1.2")
+        #expect(CreditsView.versionLine(info: [:]) == "Books")
+        #expect(CreditsView.versionLine().contains("("))
+    }
+
+    @Test func theLicencesOfWhatTheAppIsBuiltWithAreInTheAppToReadOffline() throws {
+        let licenses = BundledLicense.all()
+        #expect(Set(licenses.map(\.name)).isSuperset(of: ["Kokoro-82M", "kokoro-ios", "MLX Swift", "MLXUtilsLibrary", "MisakiSwift", "swift-numerics", "ZIPFoundation"]))
+        // The Kokoro inference code SpeechKit vendors is MIT, separate from the model's weights.
+        let inference = try #require(licenses.first { $0.name == "kokoro-ios" }).text
+        #expect(inference.contains("MIT License") && inference.contains("Copyright (c) 2025 Lassi Maksimainen") && inference.contains("Permission is hereby granted"))
+        // MIT asks for the copyright and permission notice; Apache 2.0 for a copy of the licence.
+        let mlx = try #require(licenses.first { $0.name == "MLX Swift" }).text
+        #expect(mlx.contains("MIT License") && mlx.contains("Copyright (c) 2023 ml-explore") && mlx.contains("Permission is hereby granted"))
+        let kokoro = try #require(licenses.first { $0.name == "Kokoro-82M" }).text
+        #expect(kokoro.contains("Kokoro-82M") && kokoro.contains("bundled with the app") && kokoro.contains("Version 2.0, January 2004") && kokoro.contains("END OF TERMS AND CONDITIONS"))
+        for license in licenses {
+            #expect(license.text.count > 500, "\(license.name) has its full text")
+        }
     }
 }
