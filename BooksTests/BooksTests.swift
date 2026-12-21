@@ -604,7 +604,7 @@ struct LaunchAndAboutTests {
         let mlx = try #require(licenses.first { $0.name == "MLX Swift" }).text
         #expect(mlx.contains("MIT License") && mlx.contains("Copyright (c) 2023 ml-explore") && mlx.contains("Permission is hereby granted"))
         let kokoro = try #require(licenses.first { $0.name == "Kokoro-82M" }).text
-        #expect(kokoro.contains("Kokoro-82M") && kokoro.contains("bundled with the app") && kokoro.contains("Version 2.0, January 2004") && kokoro.contains("END OF TERMS AND CONDITIONS"))
+        #expect(kokoro.contains("Kokoro-82M") && kokoro.contains("downloaded by SpeechKit") && !kokoro.contains("bundled with the app") && kokoro.contains("Version 2.0, January 2004") && kokoro.contains("END OF TERMS AND CONDITIONS"))
         for license in licenses {
             #expect(license.text.count > 500, "\(license.name) has its full text")
         }

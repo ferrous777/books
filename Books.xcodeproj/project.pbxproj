@@ -493,7 +493,7 @@
 			repositoryURL = "https://github.com/ferrous777/SpeechKit.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 1.1.0;
+				minimumVersion = 1.5.0;
 			};
 		};
 		B00C5A0000000000000000C1 /* XCRemoteSwiftPackageReference "AIKit" */ = {

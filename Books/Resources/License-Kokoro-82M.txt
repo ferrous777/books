@@ -1,6 +1,6 @@
 Kokoro-82M
 Neural text-to-speech model weights by hexgrad (https://huggingface.co/hexgrad/Kokoro-82M),
-bundled with the app by SpeechKit.
+downloaded by SpeechKit the first time a neural voice is used; it is not part of the app.
 Licensed under the Apache License, Version 2.0:
 
                                  Apache License
