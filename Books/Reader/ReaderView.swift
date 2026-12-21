@@ -167,11 +167,16 @@ struct ReaderView: View {
 
     /// The word under a point in the pager.
     private func word(at location: CGPoint, _ layout: SpreadLayout) -> Range<Int>? {
+        pagePoint(at: location, layout).flatMap { model.word(at: $0.point, onPage: $0.page) }
+    }
+
+    /// The page under a point in the pager, and the point measured from that page's corner.
+    private func pagePoint(at location: CGPoint, _ layout: SpreadLayout) -> (page: Int, point: CGPoint)? {
         for (column, page) in pagesLeftToRight.enumerated() {
             let origin = layout.margin + CGFloat(column) * (layout.pageSize.width + layout.gutter)
             let point = CGPoint(x: location.x - origin, y: location.y)
             if CGRect(origin: .zero, size: layout.pageSize).contains(point) {
-                return model.word(at: point, onPage: page)
+                return (page, point)
             }
         }
         return nil
@@ -179,12 +184,14 @@ struct ReaderView: View {
 
     /// Opens the word under a point in the system dictionary, and puts the cursor on it.
     /// While reading aloud the cursor stays with the voice: looking a word up doesn't move it.
+    /// A press with nothing to look up, such as on a dash, changes nothing.
     private func lookUp(at location: CGPoint, _ layout: SpreadLayout) {
-        guard let word = word(at: location, layout), let term = model.term(in: word) else { return }
+        guard let hit = pagePoint(at: location, layout),
+              let target = model.lookUp(at: hit.point, onPage: hit.page) else { return }
         if !isReadingAloud {
-            model.moveCursor(to: word.lowerBound)
+            model.moveCursor(to: target.range.lowerBound)
         }
-        lookedUp = LookedUpWord(term: term)
+        lookedUp = LookedUpWord(term: target.term)
     }
 
     /// Puts the cursor on a word. Reading aloud carries on from it; focus mode and study mode open at it.
