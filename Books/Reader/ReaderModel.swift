@@ -155,16 +155,37 @@ final class ReaderModel {
     /// range in the book. A tap between words, or past the end of a line, finds the nearest
     /// word on that line. `nil` where there is no word: margins and the space between paragraphs.
     func word(at point: CGPoint, onPage index: Int) -> Range<Int>? {
-        guard let layout, pages.indices.contains(index) else { return nil }
+        guard let layout, let offset = characterOffset(at: point, onPage: index) else { return nil }
         if layout.style.isJapanese {
-            guard let character = GridLayout(text: text(onPage: index), ruby: ruby(onPage: index), style: layout.style, size: layout.size)
-                .characterIndex(at: point) else { return nil }
             // A tap on a full stop or a closing bracket means the word it follows.
-            return JapaneseText.wordRange(at: pages[index].lowerBound + character, in: text as NSString, preferringPrevious: true)
+            return JapaneseText.wordRange(at: offset, in: text as NSString, preferringPrevious: true)
         }
-        guard let character = PageLayout(text: text(onPage: index), style: layout.style, size: layout.size)
-            .characterIndex(at: point) else { return nil }
-        return FocusText.wordRange(at: pages[index].lowerBound + character, in: text, language: language)
+        return FocusText.wordRange(at: offset, in: text, language: language)
+    }
+
+    /// The word to look up at a point on a page: the dictionary word under the finger,
+    /// which in English can be part of what a tap marks ("listen" in "wait—listen").
+    /// `nil` where there is nothing to look up, such as a dash on its own.
+    func lookUp(at point: CGPoint, onPage index: Int) -> WordLookupText.Target? {
+        guard let layout, let offset = characterOffset(at: point, onPage: index) else { return nil }
+        return WordLookupText.target(at: offset, in: text, isJapanese: layout.style.isJapanese)
+    }
+
+    /// The offset in the book of the character under a point on a page.
+    private func characterOffset(at point: CGPoint, onPage index: Int) -> Int? {
+        guard let layout, pages.indices.contains(index) else { return nil }
+        let character = layout.style.isJapanese
+            ? GridLayout(text: text(onPage: index), ruby: ruby(onPage: index), style: layout.style, size: layout.size)
+                .characterIndex(at: point)
+            : PageLayout(text: text(onPage: index), style: layout.style, size: layout.size)
+                .characterIndex(at: point)
+        return character.map { pages[index].lowerBound + $0 }
+    }
+
+    /// The text of a word, as a term to look up in the dictionary: without the punctuation
+    /// or spaces around it. `nil` when nothing is left.
+    func term(in word: Range<Int>) -> String? {
+        WordLookupText.term(in: word, of: text as NSString)
     }
 
     /// Puts the cursor on the word at a text offset, or the next word after it, shows its

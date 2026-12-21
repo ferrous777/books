@@ -522,6 +522,22 @@ struct ReaderModelTests {
         #expect(model.pageNumber == 3)
     }
 
+    @Test func aWordIsLookedUpWithoutItsPunctuation() async throws {
+        let library = makeDevice(sync: LocalKeyValueSync())
+        let entry = StubCatalog().entries[0]
+        try await library.add(entry)
+        let model = ReaderModel(bookID: entry.id, library: library)
+        model.setLayout(style: PageStyle(fontSize: 18), pageSize: CGSize(width: 340, height: 620), pagesPerSpread: 1)
+        await model.load()
+
+        // The sample text starts "Paragraph 1."
+        let word = try #require(model.moveCursor(to: 0))
+        #expect(model.term(in: word) == "Paragraph")
+        #expect(model.term(in: 0..<("Paragraph 1." as NSString).length) == "Paragraph 1")
+        #expect(model.term(in: 9..<10) == nil, "a space alone is no term")
+        #expect(model.term(in: 0..<Int.max) != nil, "a range past the end is clamped")
+    }
+
     @Test func aBookThatCannotBeDownloadedFailsToOpen() async throws {
         let sync = LocalKeyValueSync()
         let phone = makeDevice(sync: sync)

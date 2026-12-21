@@ -18,6 +18,8 @@ struct ReaderView: View {
     @State private var isFocusing = false
     @State private var isStudying = false
     @State private var isChoosingVoice = false
+    @State private var lookedUp: LookedUpWord?
+    @State private var isLongPressing = false
 
     private let book: Book
 
@@ -40,6 +42,12 @@ struct ReaderView: View {
         .task { await model.load() }
         .onDisappear { if isReadingAloud { readAloud.stop() } }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
+        .sheet(item: $lookedUp) { word in
+            // The dictionary's own Done button closes it through UIKit, so clear the word
+            // here too, or the same word could not be looked up again.
+            DefinitionView(term: word.term)
+                .onDisappear { lookedUp = nil }
+        }
         .fullScreenCover(isPresented: $isFocusing) {
             FocusView(title: book.title, text: model.text, startOffset: model.startOffset, language: model.language) { offset in
                 model.moveCursor(to: offset)
@@ -79,7 +87,8 @@ struct ReaderView: View {
 
     /// Shows the current spread and nothing else, so what is on screen always matches the
     /// reader's place, whatever the page size becomes. Tapping a word puts the cursor on
-    /// it. To turn the page, swipe, tap a margin or use the arrows.
+    /// it, and a long press also looks it up. To turn the page, swipe, tap a margin or use
+    /// the arrows.
     private func pager(_ layout: SpreadLayout) -> some View {
         HStack(spacing: layout.gutter) {
             ForEach(pagesLeftToRight, id: \.self) { page in
@@ -100,6 +109,8 @@ struct ReaderView: View {
         .transition(.push(from: turnsForward == isVertical ? .leading : .trailing))
         .contentShape(Rectangle())
         .onTapGesture { location in
+            // The tap that ends a long press is part of the look-up, not a page turn.
+            guard !isLongPressing else { return }
             if let word = word(at: location, layout) {
                 select(word)
             } else {
@@ -109,6 +120,14 @@ struct ReaderView: View {
                 turn(by: isBack ? -1 : 1)
             }
         }
+        .gesture(
+            LongPressAtLocation { location in
+                isLongPressing = true
+                lookUp(at: location, layout)
+            } onLift: {
+                isLongPressing = false
+            }
+        )
         .gesture(
             DragGesture(minimumDistance: 30).onEnded { drag in
                 guard abs(drag.translation.width) > abs(drag.translation.height) else { return }
@@ -148,14 +167,31 @@ struct ReaderView: View {
 
     /// The word under a point in the pager.
     private func word(at location: CGPoint, _ layout: SpreadLayout) -> Range<Int>? {
+        pagePoint(at: location, layout).flatMap { model.word(at: $0.point, onPage: $0.page) }
+    }
+
+    /// The page under a point in the pager, and the point measured from that page's corner.
+    private func pagePoint(at location: CGPoint, _ layout: SpreadLayout) -> (page: Int, point: CGPoint)? {
         for (column, page) in pagesLeftToRight.enumerated() {
             let origin = layout.margin + CGFloat(column) * (layout.pageSize.width + layout.gutter)
             let point = CGPoint(x: location.x - origin, y: location.y)
             if CGRect(origin: .zero, size: layout.pageSize).contains(point) {
-                return model.word(at: point, onPage: page)
+                return (page, point)
             }
         }
         return nil
+    }
+
+    /// Opens the word under a point in the system dictionary, and puts the cursor on it.
+    /// While reading aloud the cursor stays with the voice: looking a word up doesn't move it.
+    /// A press with nothing to look up, such as on a dash, changes nothing.
+    private func lookUp(at location: CGPoint, _ layout: SpreadLayout) {
+        guard let hit = pagePoint(at: location, layout),
+              let target = model.lookUp(at: hit.point, onPage: hit.page) else { return }
+        if !isReadingAloud {
+            model.moveCursor(to: target.range.lowerBound)
+        }
+        lookedUp = LookedUpWord(term: target.term)
     }
 
     /// Puts the cursor on a word. Reading aloud carries on from it; focus mode and study mode open at it.
