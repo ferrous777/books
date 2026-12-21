@@ -57,21 +57,29 @@ enum StudyLanguage {
         #endif
     }
 
+    /// The one client every teacher asks through. AIKit's own cache is off: `LessonStore` is
+    /// what keeps explanations. In debug builds each request is logged to the console, with
+    /// the reader's note when an explanation is being replaced.
+    @MainActor
+    static let client = AIClient(cache: nil, timeout: lessonTimeout(for: .english), log: exchangeLog)
+
+    /// How many seconds a lesson in a language may take to write. A Japanese lesson covers
+    /// every word and kanji, so it takes longer.
+    static func lessonTimeout(for language: TextLanguage) -> Double {
+        switch language {
+        case .english: 60
+        case .japanese: 120
+        }
+    }
+
     /// The teacher for a language. The Japanese teacher is given dictionary meanings,
     /// which it is told to prefer over its own; without them it still teaches, from what
     /// the model knows.
-    ///
-    /// AIKit's own cache is off: `LessonStore` is what keeps explanations. In debug builds each request is
-    /// logged to the console, with the reader's note when an explanation is being replaced.
     @MainActor
     static func teacher(for language: TextLanguage, dictionary: (any DictionaryLookup)?) -> SentenceTeacher {
         switch language {
-        case .english:
-            SentenceTeacher(language: language, client: AIClient(cache: nil, timeout: 60, log: exchangeLog))
-        case .japanese:
-            // A Japanese lesson covers every word and kanji, so it takes longer to write.
-            SentenceTeacher(
-                language: language, client: AIClient(cache: nil, timeout: 120, log: exchangeLog), dictionary: dictionary)
+        case .english: SentenceTeacher(language: language, client: client)
+        case .japanese: SentenceTeacher(language: language, client: client, dictionary: dictionary)
         }
     }
 }
@@ -393,12 +401,14 @@ final class StudyModel {
         self.rejection = rejection
         explanation = .loading
         hints?.use(gloss)
-        let context = study.context(for: sentence)
+        // LanguageKit cuts these to what a lesson's request can carry.
+        let (before, after) = study.surroundings(of: sentence)
+        let timeout = StudyLanguage.lessonTimeout(for: teacher.language)
         let request = UUID()
         wantedRequest = request
         lessonTask = Task { [weak self, store, bookID, language] in
             do {
-                let lesson = try await teacher.lesson(for: text, context: context, feedback: rejection)
+                let lesson = try await teacher.lesson(for: text, before: before, after: after, feedback: rejection, timeout: timeout)
                 // Checked before saving as well as before showing: only the request still
                 // wanted may write, so an old answer that arrives late replaces nothing.
                 guard let self, self.wantedRequest == request else { return }
