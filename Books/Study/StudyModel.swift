@@ -145,6 +145,8 @@ final class StudyModel {
     @ObservationIgnored private let store: LessonStore
     /// Stops whatever else is using the voice, before study mode speaks.
     @ObservationIgnored private let stopOtherSpeech: @MainActor () -> Void
+    /// The state of the neural voices' model, so a sentence is not kept waiting on its download.
+    @ObservationIgnored private let voiceModelState: @MainActor () -> KokoroModel.State
     @ObservationIgnored private let makeTeacher: @MainActor (TextLanguage, (any DictionaryLookup)?) -> SentenceTeacher
     /// The dictionary's words for the sentence being taught, which the Japanese teacher
     /// is given to go by.
@@ -180,9 +182,11 @@ final class StudyModel {
         bookID: String, speaker: Speaker, store: LessonStore,
         stopOtherSpeech: @escaping @MainActor () -> Void = {},
         teacher: @escaping @MainActor (TextLanguage, (any DictionaryLookup)?) -> SentenceTeacher = StudyLanguage.teacher(for:dictionary:),
-        dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.shared
+        dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure> = JapaneseDictionary.shared,
+        voiceModelState: @escaping @MainActor () -> KokoroModel.State = { KokoroModel.shared.state }
     ) {
         self.dictionary = dictionary
+        self.voiceModelState = voiceModelState
         self.bookID = bookID
         self.speaker = speaker
         self.store = store
@@ -287,11 +291,14 @@ final class StudyModel {
         // does when reading aloud.
         let pieces = ReadAloudModel.pieces(
             of: sentence, in: study.text as NSString, limit: ReadAloudModel.pieceLimit(for: language.rawValue))
+        // Study mode has nowhere to show a download, so while a neural voice's model is not
+        // on the device a system voice reads instead of waiting for it, or failing without it.
+        let voice = VoiceModelStatus.standIn(for: language.rawValue, speaker: speaker, model: voiceModelState)
         for (index, piece) in pieces.enumerated() {
             let text = study.string(in: piece)
             let id = index == 0
-                ? speaker.speak(text, language: language.rawValue)
-                : speaker.enqueue(text, language: language.rawValue)
+                ? speaker.speak(text, language: language.rawValue, voice: voice)
+                : speaker.enqueue(text, language: language.rawValue, voice: voice)
             if let id {
                 requested.insert(id)
                 speaking[id] = piece.lowerBound - sentence.lowerBound

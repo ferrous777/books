@@ -14,6 +14,14 @@ final class SilentEngine: SpeechEngine {
     private(set) var isPaused = false
     /// Fails anything longer, as a neural voice fails past its limit.
     var failsLongerThan: Int?
+    /// When true, an utterance is taken but not begun, as a neural voice waits for its model.
+    var holdsStart = false
+    /// Fails the utterance being held or spoken, as a voice whose model never came.
+    func fail() {
+        let handler = handler
+        self.handler = nil
+        handler?(.failed)
+    }
 
     func speak(_ utterance: SpeechEngineUtterance, handler: @escaping @MainActor (SpeechEngineEvent) -> Void) {
         spoken.append(utterance)
@@ -24,7 +32,7 @@ final class SilentEngine: SpeechEngine {
         }
         self.handler = handler
         isPaused = false
-        handler(.started)
+        if !holdsStart { handler(.started) }
     }
 
     func pause() -> Bool {
@@ -453,9 +461,20 @@ struct ReaderCursorTests {
     }
 }
 
+struct FixedVoices: SystemVoiceProviding {
+    let list: [SystemVoiceInfo]
+    func voices() -> [SystemVoiceInfo] { list }
+
+    static let samantha = SystemVoiceInfo(
+        identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: .standard)
+}
+
 /// A reading model on a silent engine, speaking with a neural voice when asked.
 @MainActor
-private func readAloudModel(engine: SilentEngine, system: SilentPlaybackSystem, neural: Bool = false) -> ReadAloudModel {
+private func readAloudModel(
+    engine: SilentEngine, system: SilentPlaybackSystem, neural: Bool = false, voiceModel: KokoroModel.State = .ready,
+    systemVoices: [SystemVoiceInfo] = []
+) -> ReadAloudModel {
     let name = "BooksTests-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: name)!
     defaults.removePersistentDomain(forName: name)
@@ -466,9 +485,10 @@ private func readAloudModel(engine: SilentEngine, system: SilentPlaybackSystem, 
     }
     let speaker = Speaker(
         preferences: preferences,
-        catalog: VoiceCatalog(systemVoices: ReadAloudTests.NoVoices(), neuralVoices: [voice]),
+        catalog: VoiceCatalog(systemVoices: FixedVoices(list: systemVoices), neuralVoices: [voice]),
         systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
-    return ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker, system: system))
+    return ReadAloudModel(
+        speaker: speaker, session: PlaybackSession(speaker: speaker, system: system), voiceModelState: { voiceModel })
 }
 
 /// Long sentences, and a voice that cannot speak them whole.
@@ -576,28 +596,219 @@ struct LongSentenceTests {
         #expect(engine.spoken.count < 30)
     }
 
-    @Test func aNeuralVoiceMovesThePlaceOnThroughALongSentence() async throws {
+    /// Kokoro reports each word as its audio reaches it, as a system voice does.
+    @Test func aNeuralVoiceMarksItsWordsAndMovesThePlace() async throws {
         let model = readAloudModel(engine: engine, system: system, neural: true)
-        model.tickInterval = nil
         var moves: [(Int, Bool)] = []
         let start = (Self.dorian as NSString).range(of: "From the corner").location
         model.start(bookID: "dorian", text: Self.dorian, at: start, title: "Dorian Gray", author: "",
                     onMove: { moves.append(($0, $1)) })
         await settle()
         let piece = try #require(model.sentenceRange)
+        #expect(engine.spoken.first?.voice?.isNeural == true)
         #expect(model.offset == start)
+        #expect(model.wordRange == nil)
 
-        model.advance(by: 2)
-        let rate = ReadAloudModel.typicalCharactersPerSecond
-        #expect(model.offset == start + Int(2 * rate), "the place moves at the voice's pace")
+        // "corner" is 9 characters into the piece.
+        engine.reachWord(9..<15)
+        await settle()
+        let word = try #require(model.wordRange)
+        #expect(Self.text(word) == "corner")
+        #expect(model.offset == start + 9)
+        #expect(model.sentenceRange == piece, "the sentence stays marked around the word")
         #expect(moves.last?.1 == false, "an ordinary move, so the page only turns forward")
-        model.advance(by: 20)
-        #expect(model.offset == piece.upperBound - 1, "never past the piece being spoken")
 
         engine.finish()
         await settle()
+        #expect(model.wordRange == nil)
         #expect(model.sentenceRange?.lowerBound ?? 0 > piece.lowerBound)
-        #expect(model.charactersPerSecond != rate, "the pace is learned from the finished piece")
+    }
+
+    /// A tap during a neural reading moves it, and words are still reported in book offsets.
+    @Test func tappingAWordWithANeuralVoiceReadsOnFromIt() async throws {
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        let tap = (Self.dorian as NSString).range(of: "Lord Henry Wotton")
+        model.jump(to: tap.location..<(tap.location + 4))
+        await settle()
+
+        #expect(model.offset == tap.location)
+        #expect(model.wordRange == tap.location..<(tap.location + 4), "the tapped word is marked at once")
+        let sentence = try #require(model.sentenceRange)
+        #expect(sentence.contains(tap.location), "and its sentence")
+        let spoken = try #require(engine.spoken.last)
+        #expect(spoken.text.hasPrefix("Lord Henry Wotton"), "the voice is given the text from the tap")
+
+        // The engine counts from where it began; the page gets the word's place in the book.
+        engine.reachWord(5..<10)
+        await settle()
+        #expect(Self.text(try #require(model.wordRange)) == "Henry")
+        #expect(model.offset == tap.location + 5)
+    }
+
+    /// A Japanese neural voice's words are estimates; the page marks the whole word.
+    @Test func aJapaneseNeuralVoiceMarksWholeWords() async throws {
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = VoicePreferences(defaults: defaults)
+        let voice = KokoroVoice(id: "kokoro:jf_test", fileName: "jf_test", displayName: "Test", isMale: false)
+        preferences.setVoiceIdentifier(voice.id, for: "ja")
+        let speaker = Speaker(
+            preferences: preferences,
+            catalog: VoiceCatalog(systemVoices: ReadAloudTests.NoVoices(), neuralVoices: [voice]),
+            systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
+        let model = ReadAloudModel(
+            speaker: speaker, session: PlaybackSession(speaker: speaker, system: system), voiceModelState: { .ready })
+        let text = "吾輩は猫である。名前はまだ無い。"
+        model.start(bookID: "neko", text: text, at: 0, language: "ja", title: "吾輩は猫である", author: "夏目漱石")
+        await settle()
+        #expect(engine.spoken.first?.voice?.isNeural == true)
+
+        // Half of 吾輩: the page marks the word a tap would find.
+        engine.reachWord(0..<1)
+        await settle()
+        let word = try #require(model.wordRange)
+        #expect(Self.text(word, in: text) == "吾輩")
+        model.stop()
+    }
+
+    /// The model was not on the device and its download failed: the reading stops at once,
+    /// where it was, and says why.
+    @Test func aFailedVoiceDownloadStopsTheReadingAndSaysWhy() async {
+        engine.failsLongerThan = 0
+        var stoppedAt: Int?
+        let model = readAloudModel(engine: engine, system: system, neural: true, voiceModel: .failed("The Internet connection appears to be offline."))
+        model.start(bookID: "dorian", text: Self.dorian, at: 40, title: "Dorian Gray", author: "",
+                    onStop: { stoppedAt = $0 })
+        await readToTheEnd(model)
+        #expect(!model.isActive)
+        #expect(stoppedAt == 40)
+        #expect(engine.spoken.count <= 3, "it does not keep asking a voice that is not there")
+        #expect(model.voiceProblem(in: "dorian") == "The Internet connection appears to be offline.")
+        #expect(model.voiceProblem(in: "emma") == nil, "another window's book is not told")
+
+        // Starting again clears it.
+        model.start(bookID: "dorian", text: Self.dorian, at: 40, title: "Dorian Gray", author: "")
+        #expect(model.voiceProblem(in: "dorian") == nil)
+        model.stop()
+    }
+
+    /// A retried download can be under way again by the time the failure is heard of.
+    @Test func aVoiceWhoseModelNeverArrivesSaysSoWhenItGivesUp() async {
+        engine.failsLongerThan = 0
+        let model = readAloudModel(engine: engine, system: system, neural: true, voiceModel: .downloading(progress: 0))
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await readToTheEnd(model)
+        #expect(!model.isActive)
+        #expect(model.voiceProblem(in: "dorian") == VoiceModelStatus.unknownFailure)
+    }
+
+    /// A voice that fails with its model in place has some other trouble: no download to blame.
+    @Test func aVoiceThatFailsWithItsModelInPlaceBlamesNoDownload() async {
+        engine.failsLongerThan = 0
+        let model = readAloudModel(engine: engine, system: system, neural: true)
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await readToTheEnd(model)
+        #expect(!model.isActive)
+        #expect(model.voiceProblem(in: "dorian") == nil)
+
+        // Nor does a system voice, whatever the state of a model it does not use.
+        let system = readAloudModel(engine: engine, system: self.system, voiceModel: .failed("offline"))
+        system.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await readToTheEnd(system)
+        #expect(system.voiceProblem(in: "dorian") == nil)
+    }
+
+    /// The footer follows the voice a waiting request was queued with, not the one chosen since.
+    @Test func aReadingWaitingOnItsVoiceSaysSoWhateverIsChosenSince() async {
+        engine.holdsStart = true
+        let model = readAloudModel(engine: engine, system: system, neural: true, voiceModel: .downloading(progress: 0.3))
+        #expect(model.voiceDownload == .none, "nothing is read yet")
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        #expect(model.voiceDownload == .downloading(0.3))
+
+        // Chosen without telling the model: the request already queued still waits.
+        model.speaker.preferences.setVoiceIdentifier(nil, for: "en")
+        #expect(model.voiceDownload == .downloading(0.3))
+
+        // That request then fails: the download is still what stopped it.
+        for _ in 0..<3 {
+            engine.fail()
+            await settle()
+        }
+        #expect(model.voiceDownload == .none)
+    }
+
+    /// Giving up on a voice that is still downloading starts the reading with the new one.
+    @Test func choosingAnotherVoiceWhileWaitingReadsWithItAtOnce() async throws {
+        engine.holdsStart = true
+        let model = readAloudModel(
+            engine: engine, system: system, neural: true, voiceModel: .downloading(progress: 0.3),
+            systemVoices: [FixedVoices.samantha])
+        let start = (Self.dorian as NSString).range(of: "Lord Henry Wotton").location
+        model.start(bookID: "dorian", text: Self.dorian, at: start, title: "Dorian Gray", author: "")
+        await settle()
+        #expect(engine.spoken.last?.voice?.isNeural == true)
+
+        engine.holdsStart = false
+        model.speaker.preferences.setVoiceIdentifier(nil, for: "en")
+        model.voiceChanged()
+        await settle()
+        let spoken = try #require(engine.spoken.last)
+        #expect(spoken.voice?.isNeural == false, "the system voice reads")
+        #expect(spoken.text.hasPrefix("Lord Henry Wotton"), "from the same place")
+        #expect(model.isActive)
+        #expect(model.offset == start)
+        #expect(model.voiceDownload == .none)
+        #expect(model.voiceProblem(in: "dorian") == nil, "dropping the waiting request is not a failure")
+    }
+
+    /// A change of voice while one is speaking waits its turn, as before.
+    @Test func choosingAnotherVoiceWhileOneSpeaksDoesNotInterrupt() async {
+        let model = readAloudModel(engine: engine, system: system, neural: true, systemVoices: [FixedVoices.samantha])
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        let asked = engine.spoken.count
+        model.speaker.preferences.setVoiceIdentifier(nil, for: "en")
+        model.voiceChanged()
+        await settle()
+        #expect(engine.spoken.count == asked)
+        model.stop()
+    }
+
+    /// The failure is laid to the voice the piece was queued with: a neural one here, though
+    /// the reader has since chosen a system voice.
+    @Test func aFailureIsLaidToTheVoiceThePieceWasQueuedWith() async {
+        engine.holdsStart = true
+        let model = readAloudModel(
+            engine: engine, system: system, neural: true, voiceModel: .failed("offline"),
+            systemVoices: [FixedVoices.samantha])
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        model.speaker.preferences.setVoiceIdentifier(nil, for: "en")
+        engine.fail()
+        await settle()
+        #expect(!model.isActive)
+        #expect(model.voiceProblem(in: "dorian") == "offline")
+    }
+
+    /// And the other way about: a system voice's failure is not laid to a download, though
+    /// the reader has since chosen a neural voice whose download failed.
+    @Test func aSystemVoicesFailureIsNotLaidToADownload() async {
+        engine.holdsStart = true
+        let model = readAloudModel(
+            engine: engine, system: system, voiceModel: .failed("offline"), systemVoices: [FixedVoices.samantha])
+        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        model.speaker.preferences.setVoiceIdentifier("kokoro:af_test", for: "en")
+        engine.fail()
+        await settle()
+        #expect(model.voiceProblem(in: "dorian") == nil)
+        #expect(model.isActive, "it tries the piece again instead")
+        model.stop()
     }
 
     /// A retry reads on from where speaking began, not from the start of the piece.
@@ -622,44 +833,6 @@ struct LongSentenceTests {
         #expect(stoppedAt == tap, "the place saved is where the voice failed, not the piece's start")
     }
 
-    @Test func anotherSpeedStartsThePaceAfresh() async throws {
-        let model = readAloudModel(engine: engine, system: system, neural: true)
-        model.tickInterval = nil
-        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
-        await settle()
-        model.advance(by: 8)
-        engine.finish()
-        await settle()
-        let learned = model.charactersPerSecond
-        #expect(learned != ReadAloudModel.typicalCharactersPerSecond, "learned from the first piece")
-
-        // Slowed down part-way: the pieces already queued keep the old speed and the
-        // learned pace; the first at the new speed starts from the typical pace for it.
-        model.speaker.preferences.speechRate = 0.25
-        for _ in 0..<2 {
-            engine.finish()
-            await settle()
-        }
-        #expect(model.charactersPerSecond == learned)
-        engine.finish()
-        await settle()
-        #expect(engine.spoken.last?.rate == 0.25)
-        #expect(model.charactersPerSecond == ReadAloudModel.typicalCharactersPerSecond * 0.5)
-        let start = model.offset
-        model.advance(by: 2)
-        #expect(model.offset == start + Int(2 * ReadAloudModel.typicalCharactersPerSecond * 0.5),
-                "a slower voice is not run ahead of")
-    }
-
-    @Test func aSystemVoiceIsFollowedByItsWordsAlone() async {
-        let model = readAloudModel(engine: engine, system: system)
-        model.tickInterval = nil
-        model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
-        await settle()
-        model.advance(by: 5)
-        #expect(model.offset == 0, "words come from the voice, not a guess")
-        model.stop()
-    }
 }
 
 @MainActor
@@ -696,5 +869,108 @@ struct ReaderFollowDirectionTests {
         model.follow(offset: model.pages[1].lowerBound, allowingBack: true)
         #expect(model.spread == 1)
         defaults.removePersistentDomain(forName: name)
+    }
+}
+
+struct VoiceModelStatusTests {
+    @Test func aSystemVoiceNeedsNoModel() {
+        #expect(VoiceModelStatus(voiceID: nil, model: .notDownloaded) == .none)
+        #expect(VoiceModelStatus(voiceID: "com.apple.voice.premium.en-GB.Serena", model: .failed("offline")) == .none)
+        #expect(VoiceModelStatus.none.message == nil)
+        #expect(!VoiceModelStatus.none.isWaiting)
+    }
+
+    @Test func aNeuralVoiceFollowsItsModel() {
+        let id = "kokoro:af_heart"
+        #expect(VoiceModelStatus(voiceID: id, model: .notDownloaded) == .notDownloaded)
+        #expect(VoiceModelStatus(voiceID: id, model: .downloading(progress: 0.42)) == .downloading(0.42))
+        #expect(VoiceModelStatus(voiceID: id, model: .ready) == .ready)
+        #expect(VoiceModelStatus(voiceID: id, model: .failed("offline")) == .failed("offline"))
+    }
+
+    @Test func aReadingWaitsOnlyWhileTheModelIsOnItsWay() {
+        #expect(VoiceModelStatus.notDownloaded.isWaiting)
+        #expect(VoiceModelStatus.downloading(0.5).isWaiting)
+        #expect(!VoiceModelStatus.ready.isWaiting)
+        #expect(!VoiceModelStatus.failed("offline").isWaiting)
+    }
+
+    @Test func theReaderIsToldTheSizeTheProgressAndTheReason() {
+        #expect(VoiceModelStatus.notDownloaded.message?.contains("327 MB") == true)
+        #expect(VoiceModelStatus.downloading(0.42).message?.contains("42") == true)
+        #expect(VoiceModelStatus.failed("offline").message == "offline")
+    }
+
+    @Test func progressStaysInRangeAndAFailureAlwaysHasAReason() {
+        #expect(VoiceModelStatus(voiceID: "kokoro:jf_alpha", model: .downloading(progress: 1.2)) == .downloading(1))
+        #expect(VoiceModelStatus(voiceID: "kokoro:jf_alpha", model: .downloading(progress: -1)) == .downloading(0))
+        #expect(VoiceModelStatus(voiceID: "kokoro:jf_alpha", model: .failed("")) == .failed(VoiceModelStatus.unknownFailure))
+    }
+}
+
+/// Study mode has no place to show a download, so it never waits on one.
+@MainActor
+struct StudyVoiceTests {
+    let engine = SilentEngine()
+    static let text = "It was the best of times. It was the worst of times."
+
+    func speaker(systemVoices: [SystemVoiceInfo] = [FixedVoices.samantha]) -> Speaker {
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        let preferences = VoicePreferences(defaults: defaults)
+        let voice = KokoroVoice(id: "kokoro:af_test", fileName: "af_test", displayName: "Test", isMale: false, locale: .englishUS)
+        preferences.setVoiceIdentifier(voice.id, for: "en")
+        return Speaker(
+            preferences: preferences,
+            catalog: VoiceCatalog(systemVoices: FixedVoices(list: systemVoices), neuralVoices: [voice]),
+            systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
+    }
+
+    func study(_ speaker: Speaker, voiceModel: @escaping @MainActor () -> KokoroModel.State) -> StudyModel {
+        StudyModel(
+            bookID: "OL1W", speaker: speaker,
+            store: LessonStore(directory: URL.temporaryDirectory.appending(path: "BooksTests-\(UUID().uuidString)")),
+            teacher: { language, _ in StudyModelTests.teacherWithIntelligenceOff(language) },
+            voiceModelState: voiceModel)
+    }
+
+    @Test func aSystemVoiceStandsInWhileTheNeuralModelIsMissing() async {
+        let speaker = speaker()
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .failed("offline") })?.isNeural == false)
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .notDownloaded })?.isNeural == false)
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .downloading(progress: 0.5) })?.isNeural == false)
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .ready }) == nil, "the saved voice speaks")
+        speaker.preferences.setVoiceIdentifier(nil, for: "en")
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .failed("offline") }) == nil)
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: self.speaker(systemVoices: []), model: { .failed("offline") }) == nil,
+                "with no other voice there is nothing to stand in")
+    }
+
+    /// Two sentences running with the download failed, then the neural voice once it is here.
+    @Test func studyModeSpeaksEachSentenceWithoutTheModelAndUsesItOnceReady() async {
+        let speaker = speaker()
+        var state = KokoroModel.State.failed("offline")
+        let model = study(speaker) { state }
+        model.load(text: Self.text, at: 0)
+        await settle()
+        #expect(engine.spoken.count == 1)
+        #expect(engine.spoken.last?.voice?.isNeural == false, "a system voice reads the first sentence")
+        #expect(model.isSpeaking)
+        engine.finish()
+        await settle()
+        #expect(model.hasHeard, "because it was heard, not because the voice gave up")
+
+        model.next()
+        await settle()
+        #expect(engine.spoken.count == 2)
+        #expect(engine.spoken.last?.voice?.isNeural == false, "and the second")
+        #expect(speaker.preferences.voiceIdentifier(for: "en") == "kokoro:af_test", "the reader's choice is kept")
+
+        state = .ready
+        model.speak()
+        await settle()
+        #expect(engine.spoken.last?.voice?.isNeural == true, "the neural voice is back once its model is here")
+        model.close()
     }
 }

@@ -42,6 +42,13 @@ struct ReaderView: View {
         .task { await model.load() }
         .onDisappear { if isReadingAloud { readAloud.stop() } }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
+        .alert("Reading aloud stopped", isPresented: voiceProblemIsShown, presenting: readAloud.voiceProblem(in: book.id)) { _ in
+            Button("Try again") { toggleReadAloud() }
+            Button("Choose a voice") { isChoosingVoice = true }
+            Button("Cancel", role: .cancel) {}
+        } message: { problem in
+            Text("The voice's model (\(VoiceModelStatus.downloadSize)) could not be downloaded. \(problem)")
+        }
         .sheet(item: $lookedUp) { word in
             // The dictionary's own Done button closes it through UIKit, so clear the word
             // here too, or the same word could not be looked up again.
@@ -214,6 +221,12 @@ struct ReaderView: View {
             Text("Page \(model.pageNumber) of \(model.pages.count)")
                 .accessibilityIdentifier("reader.pageNumber")
             Spacer()
+            if voiceDownload.isWaiting, let message = voiceDownload.message {
+                Text(message)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("reader.voiceDownload")
+                Spacer()
+            }
             Text((library.book(id: book.id) ?? book).progress, format: .percent.precision(.fractionLength(0)))
         }
         .font(theme.typography.app.meta.font)
@@ -293,6 +306,13 @@ struct ReaderView: View {
         model.language ?? "en"
     }
 
+    /// Shows why a reading stopped by itself, once, in the window whose book it was.
+    private var voiceProblemIsShown: Binding<Bool> {
+        Binding(
+            get: { readAloud.voiceProblem(in: book.id) != nil },
+            set: { if !$0 { readAloud.clearVoiceProblem() } })
+    }
+
     /// True while this window's book is the one being read aloud.
     private var isReadingAloud: Bool {
         readAloud.isReading(book.id)
@@ -312,30 +332,17 @@ struct ReaderView: View {
             onStop: { [model] offset in model.moveCursor(to: offset) })
     }
 
-    /// Voice and speed for reading aloud. Changes apply once the sentences already queued are read.
     private var voiceSheet: some View {
-        NavigationStack {
-            Form {
-                VoicePicker(
-                    "Voice", language: speechLanguage, preferences: readAloud.speaker.preferences,
-                    catalog: readAloud.speaker.catalog)
-                Section("Speed") {
-                    SpeechRateSlider(preferences: readAloud.speaker.preferences)
-                }
-                Section {
-                    Text("Changes take effect within a few sentences. Download more voices in Settings, under Accessibility, Spoken Content.")
-                        .textStyle(.caption, color: .secondary)
-                }
+        VoiceSettingsView(
+            language: speechLanguage, preferences: readAloud.speaker.preferences, catalog: readAloud.speaker.catalog)
+            .onChange(of: readAloud.speaker.preferences.voiceIdentifier(for: speechLanguage)) { _, _ in
+                if isReadingAloud { readAloud.voiceChanged() }
             }
-            .navigationTitle("Voice and speed")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { isChoosingVoice = false }
-                }
-            }
-        }
-        .presentationDetents([.medium])
+    }
+
+    /// The state of the model for the voice reading this book aloud.
+    private var voiceDownload: VoiceModelStatus {
+        isReadingAloud ? readAloud.voiceDownload : .none
     }
 
     private func apply(_ layout: SpreadLayout) {

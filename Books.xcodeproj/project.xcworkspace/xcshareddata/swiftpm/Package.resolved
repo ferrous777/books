@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ferrous777/SpeechKit.git",
       "state" : {
-        "revision" : "877ad6030be99111b501c8aa68981eaa6bc3dc11",
-        "version" : "1.1.0"
+        "revision" : "fbf8c26d67011e2b8b8260ab9887d9bf1881e6b1",
+        "version" : "1.5.0"
       }
     },
     {

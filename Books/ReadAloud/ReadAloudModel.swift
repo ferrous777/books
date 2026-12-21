@@ -10,8 +10,8 @@ import SpeechKitPlayback
 final class ReadAloudModel {
     /// True from `start` until `stop` or the end of the book, whether playing or paused.
     private(set) var isActive = false
-    /// The word being spoken, as a UTF-16 range in the book. `nil` between words, and for
-    /// neural voices, which report no word positions.
+    /// The word being spoken, as a UTF-16 range in the book. `nil` between words. System and
+    /// neural voices both report their words; a Japanese neural voice's are estimated.
     private(set) var wordRange: Range<Int>?
     /// The sentence being spoken, as a UTF-16 range in the book. Known for every voice,
     /// because each sentence is handed to the speaker on its own.
@@ -20,6 +20,24 @@ final class ReadAloudModel {
     private(set) var bookID: String?
     /// Where reading aloud has got to in the book.
     private(set) var offset = 0
+    /// Why the last reading stopped by itself, when a neural voice's model could not be
+    /// downloaded, and the book it was reading. Cleared when a reading starts.
+    private(set) var voiceProblem: VoiceProblem?
+
+    struct VoiceProblem: Equatable {
+        let bookID: String
+        let message: String
+    }
+
+    /// Why the last reading of this book stopped by itself, if it did.
+    func voiceProblem(in id: String) -> String? {
+        voiceProblem?.bookID == id ? voiceProblem?.message : nil
+    }
+
+    /// Forgets the problem, once the reader has been told of it.
+    func clearVoiceProblem() {
+        voiceProblem = nil
+    }
 
     var isPlaying: Bool { isActive && speaker.isSpeaking }
 
@@ -55,9 +73,10 @@ final class ReadAloudModel {
     @ObservationIgnored private var nextParagraph = 0
     /// Sentences of the paragraphs already opened that are still to be handed to the speaker.
     @ObservationIgnored private var waitingSentences: [Range<Int>] = []
-    /// The piece each queued request speaks, as a range in the book, and where in the book
-    /// speaking it starts: later than the piece when reading began part-way through it.
-    @ObservationIgnored private var queued: [UUID: (range: Range<Int>, from: Int)] = [:]
+    /// The piece each queued request speaks, as a range in the book, where in the book
+    /// speaking it starts (later than the piece when reading began part-way through it),
+    /// and the voice it was queued with, which a change of voice afterwards does not alter.
+    @ObservationIgnored private var queued: [UUID: (range: Range<Int>, from: Int, voiceID: String?)] = [:]
     @ObservationIgnored private var listener: Task<Void, Never>?
     /// The longest piece handed to the voice at once. Shrinks for the rest of a reading
     /// when the voice cannot speak a piece, as a neural voice cannot past its limit.
@@ -65,16 +84,9 @@ final class ReadAloudModel {
     /// How often the voice has failed at each place, so a broken voice stops the reading
     /// instead of racing through the book in silence.
     @ObservationIgnored private var failures: [Int: Int] = [:]
-    /// The piece being spoken, for following a voice that reports no words.
-    @ObservationIgnored private var speaking: (range: Range<Int>, start: Int, elapsed: Double)?
-    @ObservationIgnored private var ticker: Task<Void, Never>?
-    /// How often the place is moved on through a piece when the voice reports no words.
-    /// `nil` leaves it to `advance(by:)`, for tests.
-    @ObservationIgnored var tickInterval: Duration? = .milliseconds(250)
-    /// Characters a neural voice speaks a second, learned from the pieces it finishes.
-    @ObservationIgnored private(set) var charactersPerSecond = ReadAloudModel.typicalCharactersPerSecond
-    /// The voice and speed the pace was learned for. Another voice or speed starts afresh.
-    @ObservationIgnored private var paceVoice: (id: String?, rate: Float)?
+    /// The state of the neural voices' model, asked when a neural voice fails, to tell a
+    /// download that failed from text the voice could not speak.
+    @ObservationIgnored private let voiceModelState: @MainActor () -> KokoroModel.State
 
     /// How many sentences are queued ahead, so there is no gap between them.
     private static let lookahead = 2
@@ -104,12 +116,13 @@ final class ReadAloudModel {
     static let minimumPieceLimit = 40
     /// Times one place may fail before the reading stops.
     private static let failuresBeforeStopping = 3
-    /// A starting guess at a neural voice's pace, before it has finished a piece.
-    static let typicalCharactersPerSecond = 15.0
-
-    init(speaker: Speaker, session: PlaybackSession) {
+    init(
+        speaker: Speaker, session: PlaybackSession,
+        voiceModelState: @escaping @MainActor () -> KokoroModel.State = { KokoroModel.shared.state }
+    ) {
         self.speaker = speaker
         self.session = session
+        self.voiceModelState = voiceModelState
     }
 
     /// Starts reading from a place in the book. A reading already under way stops first
@@ -128,8 +141,7 @@ final class ReadAloudModel {
         speaker.stop()
         pieceLimit = Self.pieceLimit(for: language)
         failures = [:]
-        paceVoice = nil
-        charactersPerSecond = Self.typicalCharactersPerSecond
+        voiceProblem = nil
         self.onMove = onMove
         self.onStop = onStop
         self.bookID = bookID
@@ -182,7 +194,6 @@ final class ReadAloudModel {
         isActive = false
         listener?.cancel()
         listener = nil
-        stopFollowing()
         queued = [:]
         waitingSentences = []
         wordRange = nil
@@ -224,9 +235,30 @@ final class ReadAloudModel {
             let start = max((offset ?? range.lowerBound) - range.lowerBound, 0)
             offset = nil
             if let id = speaker.enqueue(sentence, language: language, startingAt: start) {
-                queued[id] = (range, range.lowerBound + start)
+                queued[id] = (range, range.lowerBound + start, voiceID(ofRequest: id))
             }
         }
+    }
+
+    /// The voice the speaker settled on for a request when it was queued.
+    private func voiceID(ofRequest id: UUID) -> String? {
+        let request = speaker.current?.id == id ? speaker.current : speaker.pending.first { $0.id == id }
+        return request?.voice?.id
+    }
+
+    /// The state of the model for the voice now speaking, or about to: a neural voice says
+    /// nothing until its model has been downloaded.
+    var voiceDownload: VoiceModelStatus {
+        guard isActive, let request = speaker.current else { return .none }
+        return VoiceModelStatus(voiceID: request.voice?.id, model: voiceModelState())
+    }
+
+    /// The reader chose another voice. A reading that is silent while its voice's model
+    /// downloads starts again from its place with the new voice, rather than waiting for a
+    /// voice the reader has given up on. Otherwise the change takes effect as the queue turns over.
+    func voiceChanged() {
+        guard voiceDownload.isWaiting else { return }
+        seek(to: offset, jumped: false)
     }
 
     /// Drops what is queued and reads on from a place in the book.
@@ -234,7 +266,6 @@ final class ReadAloudModel {
     private func seek(to offset: Int, jumped: Bool = true) {
         guard isActive, paragraphs.contains(where: { $0.upperBound > offset }) else { return }
         speaker.stop()
-        stopFollowing()
         queued = [:]
         wordRange = nil
         move(to: offset, jumped: jumped)
@@ -243,9 +274,18 @@ final class ReadAloudModel {
 
     /// The voice could not speak a piece. Rather than skip it, read it again in smaller
     /// pieces from where speaking it began, and stop there if the voice keeps failing.
-    private func recover(from piece: Range<Int>, at start: Int) {
+    private func recover(from piece: Range<Int>, at start: Int, voiceID: String?) {
         failures[start, default: 0] += 1
-        guard failures[start, default: 0] < Self.failuresBeforeStopping else {
+        let attempts = failures[start, default: 0]
+        // A neural voice whose model is not here fails because the download did. Trying
+        // again starts another download, so stop and say why instead of going quiet.
+        let download = VoiceModelStatus(voiceID: voiceID, model: voiceModelState())
+        if case .failed(let message) = download {
+            voiceProblem = bookID.map { VoiceProblem(bookID: $0, message: message) }
+        } else if attempts >= Self.failuresBeforeStopping, download.isWaiting {
+            voiceProblem = bookID.map { VoiceProblem(bookID: $0, message: VoiceModelStatus.unknownFailure) }
+        }
+        guard voiceProblem == nil, attempts < Self.failuresBeforeStopping else {
             // Nothing from here on was heard, so this is the place to save.
             offset = start
             stop()
@@ -282,16 +322,8 @@ final class ReadAloudModel {
         case .started(let request):
             guard let sentence = queued[request.id]?.range else { return }
             sentenceRange = sentence
-            // Neural voices report no words, so a word marked by a tap would stay marked for the
-            // whole sentence; the sentence band shows the place instead.
-            let start = sentence.lowerBound + request.startOffset
-            stopFollowing()
-            if request.voice?.isNeural == true {
-                wordRange = nil
-                usePace(for: request)
-                follow(sentence, from: start)
-            }
-            move(to: start)
+            // A word marked by a tap stays marked until the voice reports its first word.
+            move(to: sentence.lowerBound + request.startOffset)
         case .willSpeak(let id, let range):
             guard let start = queued[id]?.range.lowerBound else { return }
             let spoken = (start + range.lowerBound)..<(start + range.upperBound)
@@ -300,18 +332,15 @@ final class ReadAloudModel {
             wordRange = isJapanese ? Self.wholeWords(covering: spoken, in: text as NSString) : spoken
             move(to: start + range.lowerBound)
         case .finished(let id):
-            guard let piece = queued.removeValue(forKey: id) else { return }
-            learnPace(from: piece.range)
-            stopFollowing()
+            guard queued.removeValue(forKey: id) != nil else { return }
             wordRange = nil
             fillQueue()
         case .cancelled(let id):
             // Whatever this model cancels it forgets first, so a piece still queued here
             // is one the voice gave up on.
             guard let piece = queued[id] else { return }
-            stopFollowing()
             wordRange = nil
-            recover(from: piece.range, at: piece.from)
+            recover(from: piece.range, at: piece.from, voiceID: piece.voiceID)
         case .queueFinished:
             // Nothing left to read: the end of the book.
             if queued.isEmpty, waitingSentences.isEmpty, nextParagraph >= paragraphs.count {
@@ -327,63 +356,6 @@ final class ReadAloudModel {
         offset = newOffset
         onMove?(newOffset, jumped)
         session.update(progress: progress)
-    }
-
-    // MARK: - Following a voice that reports no words
-
-    /// Moves the place on through a piece at the voice's pace, so a sentence that runs
-    /// onto the next page turns it when the voice gets there.
-    private func follow(_ piece: Range<Int>, from start: Int) {
-        speaking = (piece, start, 0)
-        guard let interval = tickInterval else { return }
-        let seconds = Double(interval.components.seconds) + Double(interval.components.attoseconds) / 1e18
-        ticker = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
-                guard !Task.isCancelled, let self else { return }
-                // `isSpeaking` is false while paused, so a pause holds the place.
-                if self.speaker.isSpeaking {
-                    self.advance(by: seconds)
-                }
-            }
-        }
-    }
-
-    private func stopFollowing() {
-        ticker?.cancel()
-        ticker = nil
-        speaking = nil
-    }
-
-    /// Moves the place to where the voice should have got to after some more seconds of
-    /// speaking. Never past the piece, and never back.
-    func advance(by seconds: Double) {
-        guard isActive, var piece = speaking else { return }
-        piece.elapsed += seconds
-        speaking = piece
-        let estimate = piece.start + Int(piece.elapsed * charactersPerSecond)
-        let place = min(estimate, piece.range.upperBound - 1)
-        if place > offset {
-            move(to: place)
-        }
-    }
-
-    /// Starts the pace afresh when the voice or speed differs from the one it was learned
-    /// for, scaled by the speed (0.5 is normal), so a slower voice doesn't run ahead.
-    private func usePace(for request: SpeechRequest) {
-        let voice = (id: request.voice?.id, rate: request.rate)
-        guard paceVoice?.id != voice.id || paceVoice?.rate != voice.rate else { return }
-        paceVoice = voice
-        charactersPerSecond = Self.typicalCharactersPerSecond * Double(max(request.rate, 0.1) / 0.5)
-    }
-
-    /// Learns how fast the voice speaks from a piece it finished, so the estimate keeps up
-    /// with the voice and its speed setting.
-    private func learnPace(from finished: Range<Int>) {
-        guard let piece = speaking, piece.range == finished, piece.elapsed >= 1 else { return }
-        let measured = Double(piece.range.upperBound - piece.start) / piece.elapsed
-        guard measured.isFinite, measured > 2, measured < 60 else { return }
-        charactersPerSecond = charactersPerSecond * 0.6 + measured * 0.4
     }
 
     /// The UTF-16 range of each paragraph: runs of text separated by blank lines.
