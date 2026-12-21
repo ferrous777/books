@@ -53,7 +53,7 @@ struct CreditsView: View {
                 }
                 Section {
                     credit(
-                        "Kokoro", "The neural voices for reading aloud are Kokoro-82M, used under the Apache 2.0 licence.",
+                        "Kokoro", "The neural voices for reading aloud are Kokoro-82M, used under the Apache 2.0 licence, run by kokoro-ios, used under the MIT licence. Both texts are under Licences.",
                         link: "https://huggingface.co/hexgrad/Kokoro-82M")
                     NavigationLink("Licences") { LicenseListView() }
                         .accessibilityIdentifier("credits.licences")
