@@ -10,6 +10,8 @@ struct ReaderView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(ReadAloudModel.self) private var readAloud
     @Environment(MarkStore.self) private var marks
+    @Environment(ReadingStatsStore.self) private var stats
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.lessonStore) private var lessons
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.furigana") private var showsFurigana = true
@@ -22,6 +24,9 @@ struct ReaderView: View {
     @State private var lookedUp: LookedUpWord?
     @State private var isLongPressing = false
     @State private var isShowingMarks = false
+    /// Times the reading done here, for the reading statistics.
+    @State private var session = ReadingSession()
+    @State private var isOnScreen = false
     /// The highlight whose note is being written.
     @State private var notedMark: Mark?
 
@@ -50,6 +55,29 @@ struct ReaderView: View {
             if model.state == .failed { Task { await model.load() } }
         }
         .onDisappear { if isReadingAloud { readAloud.stop() } }
+        .onAppear { isOnScreen = true }
+        // Counted here as well as below: a reader that is closed is gone before it can be
+        // told that it is no longer being read.
+        .onDisappear {
+            isOnScreen = false
+            endReading()
+        }
+        .onChange(of: isBeingRead, initial: true) { _, reading in
+            if reading {
+                session.begin(at: .now, spread: spreadOnScreen, isReadAloud: isReadingAloud)
+            } else {
+                endReading()
+            }
+        }
+        // The reader went somewhere other than on to the next page: back, to a bookmark or a
+        // tapped word, or the pages were laid out again. Page turns are noted where they are made.
+        .onChange(of: spreadOnScreen) { _, spread in
+            guard session.spread != spread else { return }
+            stats.record(session.moved(to: spread, isReadAloud: isReadingAloud, at: .now), isJapanese: model.isJapanese)
+        }
+        .onChange(of: isReadingAloud) { _, reading in
+            if reading { session.readAloudStarted() }
+        }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .sheet(isPresented: $isShowingMarks) {
             MarksView(bookID: book.id, text: model.text, pageNumber: { model.pageNumber(containing: $0) }) { mark in
@@ -240,8 +268,35 @@ struct ReaderView: View {
 
     private func turn(by spreads: Int) {
         turnsForward = spreads > 0
-        withAnimation(.easeInOut(duration: 0.25)) {
-            model.turn(by: spreads)
+        notingPageTurn {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                model.turn(by: spreads)
+            }
+        }
+    }
+
+    /// The spread showing, once the book has pages.
+    private var spreadOnScreen: Int? {
+        model.pages.isEmpty ? nil : model.spread
+    }
+
+    /// Makes a move that may turn the page, and if it turned to the very next spread, counts
+    /// the pages that were showing as read. Only the reader's own page turns and those of
+    /// reading aloud come through here; a jump that happens to land on the next spread does not.
+    private func notingPageTurn(_ move: () -> Void) {
+        let before = spreadOnScreen
+        let read = model.rangeOnScreen
+        let pages = model.pageIndexes(inSpread: model.spread).count
+        move()
+        guard let before, let read, model.spread == before + 1 else { return }
+        let (sample, finishedBook) = session.turnedPage(
+            to: model.spread, pagesRead: pages,
+            units: ReadingSession.units(in: model.text, range: read, isJapanese: model.isJapanese),
+            isLastSpread: model.spread == model.spreadCount - 1, isReadAloud: isReadingAloud, at: .now)
+        stats.record(sample, isJapanese: model.isJapanese)
+        if finishedBook {
+            stats.markFinished(book.id)
+            stats.refreshWidget()
         }
     }
 
@@ -406,6 +461,20 @@ struct ReaderView: View {
             set: { if !$0 { readAloud.clearVoiceProblem() } })
     }
 
+    /// True while the book's pages are in front of the reader: the book is open and showing,
+    /// with no other screen over it, in an app that is in the foreground. Time spent so
+    /// counts as reading.
+    private var isBeingRead: Bool {
+        isOnScreen && model.state == .ready && scenePhase == .active && !isFocusing && !isStudying
+    }
+
+    /// Counts the time on the page so far, and has the widget show the new figures. Does
+    /// nothing when no reading is being timed.
+    private func endReading() {
+        stats.record(session.pause(at: .now), isJapanese: model.isJapanese)
+        stats.refreshWidget()
+    }
+
     /// True while this window's book is the one being read aloud.
     private var isReadingAloud: Bool {
         readAloud.isReading(book.id)
@@ -420,7 +489,9 @@ struct ReaderView: View {
             bookID: book.id, text: model.text, at: model.startOffset, language: speechLanguage,
             title: book.title, author: book.author,
             onMove: { [model] offset, jumped in
-                withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset, allowingBack: jumped) }
+                let follow = { withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset, allowingBack: jumped) } }
+                // The voice reaching the next page has read this one; a tap or a skip has not.
+                if jumped { follow() } else { notingPageTurn(follow) }
             },
             onStop: { [model] offset in model.moveCursor(to: offset) })
     }

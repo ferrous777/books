@@ -25,6 +25,13 @@ struct TrainingView: View {
                     ProgressSummary()
                 }
                 Section {
+                    ReadingSummary()
+                } header: {
+                    Text("Reading")
+                } footer: {
+                    Text("Counted while a book is open in front of you. Speed is measured from the pages you turn yourself, not from reading aloud.")
+                }
+                Section {
                     ForEach(Exercise.allCases) { exercise in
                         NavigationLink(value: exercise) {
                             Label {
@@ -117,6 +124,57 @@ private struct ProgressSummary: View {
                 }
             }
             .padding(.vertical, theme.spacing.stack.tight)
+        }
+    }
+
+    private func figure(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading) {
+            Text(value).textStyle(.headline)
+            Text(label).textStyle(.caption, color: .secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Reading statistics: time read today and this week, pages, books finished and speed.
+private struct ReadingSummary: View {
+    @Environment(\.theme) private var theme
+    @Environment(ReadingStatsStore.self) private var stats
+
+    var body: some View {
+        if !stats.hasAny {
+            Text("Read a book and your time, pages and speed are kept here.")
+                .textStyle(.body, color: .secondary)
+        } else {
+            let week = stats.week()
+            VStack(alignment: .leading, spacing: theme.spacing.stack.regular) {
+                HStack(alignment: .top) {
+                    figure(ReadingSnapshot.duration(stats.day().seconds), "today")
+                    figure(ReadingSnapshot.duration(week.reduce(0) { $0 + $1.day.seconds }), "this week")
+                    figure("\(stats.streak())", stats.streak() == 1 ? "day running" : "days running")
+                }
+                HStack(alignment: .top) {
+                    figure("\(stats.totalPages)", stats.totalPages == 1 ? "page read" : "pages read")
+                    figure("\(stats.booksFinished)", stats.booksFinished == 1 ? "book finished" : "books finished")
+                    figure(stats.wordsPerMinute.map { "\($0)" } ?? "—", "words a minute")
+                }
+                Chart(week, id: \.date) { entry in
+                    BarMark(x: .value("Day", entry.date, unit: .day), y: .value("Minutes", entry.day.seconds / 60))
+                }
+                .foregroundStyle(theme.colors.fill.primary)
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .day)) { _ in
+                        AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true)
+                    }
+                }
+                .frame(height: 100)
+                .accessibilityLabel("Minutes read on each of the last seven days")
+                Text("\(ReadingSnapshot.duration(stats.totalSeconds)) read in all." + (stats.charactersPerMinute.map { " Japanese: \($0) characters a minute." } ?? ""))
+                    .textStyle(.caption, color: .secondary)
+            }
+            .padding(.vertical, theme.spacing.stack.tight)
+            .accessibilityIdentifier("training.reading")
         }
     }
 

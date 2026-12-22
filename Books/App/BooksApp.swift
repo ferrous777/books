@@ -2,6 +2,7 @@ import SpeechKit
 import SpeechKitPlayback
 import SwiftUI
 import SwiftUIKit
+import WidgetKit
 
 @main
 struct BooksApp: App {
@@ -15,6 +16,7 @@ struct BooksApp: App {
                 .environment(services.readAloud)
                 .environment(services.training)
                 .environment(services.marks)
+                .environment(services.stats)
                 .environment(\.bookCatalog, services.catalog)
                 .environment(\.lessonStore, services.lessons)
                 .theme(.washi)
@@ -30,6 +32,7 @@ struct Services {
     let training: TrainingStore
     let lessons: LessonStore
     let marks: MarkStore
+    let stats: ReadingStatsStore
 
     /// Tests run against fixed books and throwaway storage, never the network or iCloud.
     static func make() -> Services {
@@ -46,7 +49,12 @@ struct Services {
                 training: TrainingStore(),
                 lessons: LessonStore(),
                 // Its own listener on the same iCloud store as the library's.
-                marks: MarkStore(sync: CloudKeyValueSync()))
+                marks: MarkStore(sync: CloudKeyValueSync()),
+                // The widget reads its figures from the app group's defaults, and is redrawn
+                // when a stretch of reading ends.
+                stats: ReadingStatsStore(shared: UserDefaults(suiteName: ReadingSnapshot.appGroup)) {
+                    WidgetCenter.shared.reloadTimelines(ofKind: ReadingSnapshot.widgetKind)
+                })
         }
 
         // Reading settings live in the standard defaults; start each test run from the defaults.
@@ -68,6 +76,7 @@ struct Services {
             readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)),
             training: TrainingStore(defaults: defaults),
             lessons: LessonStore(directory: directory.appending(path: "StudyLessons")),
-            marks: MarkStore(sync: LocalKeyValueSync(), defaults: defaults))
+            marks: MarkStore(sync: LocalKeyValueSync(), defaults: defaults),
+            stats: ReadingStatsStore(defaults: defaults))
     }
 }

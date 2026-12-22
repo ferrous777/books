@@ -14,6 +14,7 @@
 		B00C5A0000000000000000C5 /* AIKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000C4 /* AIKit */; };
 		B00C5A0000000000000000D3 /* LanguageKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000D2 /* LanguageKit */; };
 		B00C5A0000000000000000D5 /* LanguageKitDictionary in Frameworks */ = {isa = PBXBuildFile; productRef = B00C5A0000000000000000D4 /* LanguageKitDictionary */; };
+		B00C5A0000000000000000ED /* BooksWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B00C5A0000000000000000E1 /* BooksWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -24,11 +25,33 @@
 			remoteGlobalIDString = 8E417D1929B51A5300B2B3E1;
 			remoteInfo = Books;
 		};
+		B00C5A0000000000000000EB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 8E417D1229B51A5300B2B3E1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B00C5A0000000000000000E7;
+			remoteInfo = BooksWidget;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B00C5A0000000000000000EE /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B00C5A0000000000000000ED /* BooksWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		8E417D1A29B51A5300B2B3E1 /* Books.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Books.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		8E417D2A29B51A5400B2B3E1 /* BooksTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BooksTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00C5A0000000000000000E1 /* BooksWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BooksWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -40,6 +63,16 @@
 		8E417D2D29B51A5400B2B3E1 /* BooksTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = BooksTests;
+			sourceTree = "<group>";
+		};
+		B00C5A0000000000000000E2 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		B00C5A0000000000000000E3 /* BooksWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = BooksWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -66,6 +99,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B00C5A0000000000000000E5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -74,6 +114,8 @@
 			children = (
 				8E417D1C29B51A5300B2B3E1 /* Books */,
 				8E417D2D29B51A5400B2B3E1 /* BooksTests */,
+				B00C5A0000000000000000E2 /* Shared */,
+				B00C5A0000000000000000E3 /* BooksWidget */,
 				8E417D1B29B51A5300B2B3E1 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -83,6 +125,7 @@
 			children = (
 				8E417D1A29B51A5300B2B3E1 /* Books.app */,
 				8E417D2A29B51A5400B2B3E1 /* BooksTests.xctest */,
+				B00C5A0000000000000000E1 /* BooksWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -97,13 +140,16 @@
 				8E417D1629B51A5300B2B3E1 /* Sources */,
 				8E417D1729B51A5300B2B3E1 /* Frameworks */,
 				8E417D1829B51A5300B2B3E1 /* Resources */,
+				B00C5A0000000000000000EE /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				B00C5A0000000000000000EC /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				8E417D1C29B51A5300B2B3E1 /* Books */,
+				B00C5A0000000000000000E2 /* Shared */,
 			);
 			name = Books;
 			packageProductDependencies = (
@@ -140,6 +186,27 @@
 			productReference = 8E417D2A29B51A5400B2B3E1 /* BooksTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		B00C5A0000000000000000E7 /* BooksWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B00C5A0000000000000000E8 /* Build configuration list for PBXNativeTarget "BooksWidget" */;
+			buildPhases = (
+				B00C5A0000000000000000E4 /* Sources */,
+				B00C5A0000000000000000E5 /* Frameworks */,
+				B00C5A0000000000000000E6 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				B00C5A0000000000000000E3 /* BooksWidget */,
+				B00C5A0000000000000000E2 /* Shared */,
+			);
+			name = BooksWidget;
+			productName = BooksWidget;
+			productReference = B00C5A0000000000000000E1 /* BooksWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -156,6 +223,9 @@
 					8E417D2929B51A5400B2B3E1 = {
 						CreatedOnToolsVersion = 13.2.1;
 						TestTargetID = 8E417D1929B51A5300B2B3E1;
+					};
+					B00C5A0000000000000000E7 = {
+						CreatedOnToolsVersion = 27.2;
 					};
 				};
 			};
@@ -180,6 +250,7 @@
 			targets = (
 				8E417D1929B51A5300B2B3E1 /* Books */,
 				8E417D2929B51A5400B2B3E1 /* BooksTests */,
+				B00C5A0000000000000000E7 /* BooksWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -193,6 +264,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		8E417D2829B51A5400B2B3E1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00C5A0000000000000000E6 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -216,6 +294,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B00C5A0000000000000000E4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -223,6 +308,11 @@
 			isa = PBXTargetDependency;
 			target = 8E417D1929B51A5300B2B3E1 /* Books */;
 			targetProxy = 8E417D2B29B51A5400B2B3E1 /* PBXContainerItemProxy */;
+		};
+		B00C5A0000000000000000EC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B00C5A0000000000000000E7 /* BooksWidget */;
+			targetProxy = B00C5A0000000000000000EB /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -447,6 +537,58 @@
 			};
 			name = Release;
 		};
+		B00C5A0000000000000000E9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = BooksWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = W7FK5D2TK7;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "BooksWidget-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Books;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.psion.books.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B00C5A0000000000000000EA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = BooksWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = W7FK5D2TK7;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "BooksWidget-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Books;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.psion.books.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -473,6 +615,15 @@
 			buildConfigurations = (
 				8E417D4229B51A5400B2B3E1 /* Debug */,
 				8E417D4329B51A5400B2B3E1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B00C5A0000000000000000E8 /* Build configuration list for PBXNativeTarget "BooksWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B00C5A0000000000000000E9 /* Debug */,
+				B00C5A0000000000000000EA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
