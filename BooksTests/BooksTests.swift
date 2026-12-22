@@ -565,7 +565,28 @@ struct PrivacyManifestTests {
         #expect(apis.count == 1)
         let defaults = try #require(apis.first { $0["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategoryUserDefaults" },
                                     "UserDefaults holds the library and settings, so its reason is declared")
-        #expect(defaults["NSPrivacyAccessedAPITypeReasons"] as? [String] == ["CA92.1"])
+        // Its own defaults, and the app group's, which its widget reads the reading figures from.
+        #expect(defaults["NSPrivacyAccessedAPITypeReasons"] as? [String] == ["CA92.1", "1C8F.1"])
+    }
+
+    @Test func theWidgetCarriesItsOwnManifestAndSharesTheAppsGroup() throws {
+        let widget = try #require(Bundle.main.builtInPlugInsURL?.appending(path: "BooksWidget.appex"))
+        let manifest = try #require(
+            try PropertyListSerialization.propertyList(
+                from: Data(contentsOf: widget.appending(path: "PrivacyInfo.xcprivacy")), format: nil) as? [String: Any])
+        #expect(manifest["NSPrivacyTracking"] as? Bool == false)
+        #expect((manifest["NSPrivacyCollectedDataTypes"] as? [Any])?.isEmpty == true)
+        let apis = try #require(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+        #expect(apis.map { $0["NSPrivacyAccessedAPITypeReasons"] as? [String] } == [["1C8F.1"]])
+
+        let info = try #require(
+            try PropertyListSerialization.propertyList(
+                from: Data(contentsOf: widget.appending(path: "Info.plist")), format: nil) as? [String: Any])
+        #expect((info["NSExtension"] as? [String: Any])?["NSExtensionPointIdentifier"] as? String == "com.apple.widgetkit-extension")
+        let appID = try #require(Bundle.main.bundleIdentifier)
+        #expect((info["CFBundleIdentifier"] as? String)?.hasPrefix(appID + ".") == true, "an extension's id starts with its app's")
+        #expect(info["CFBundleShortVersionString"] as? String == Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+        #expect(ReadingSnapshot.appGroup == "group." + appID)
     }
 }
 

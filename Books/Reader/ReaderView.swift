@@ -10,6 +10,8 @@ struct ReaderView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(ReadAloudModel.self) private var readAloud
     @Environment(MarkStore.self) private var marks
+    @Environment(ReadingStatsStore.self) private var stats
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.lessonStore) private var lessons
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.furigana") private var showsFurigana = true
@@ -22,6 +24,9 @@ struct ReaderView: View {
     @State private var lookedUp: LookedUpWord?
     @State private var isLongPressing = false
     @State private var isShowingMarks = false
+    /// Times the reading done here, for the reading statistics.
+    @State private var session = ReadingSession()
+    @State private var isOnScreen = false
     /// The highlight whose note is being written.
     @State private var notedMark: Mark?
 
@@ -50,6 +55,30 @@ struct ReaderView: View {
             if model.state == .failed { Task { await model.load() } }
         }
         .onDisappear { if isReadingAloud { readAloud.stop() } }
+        .onAppear { isOnScreen = true }
+        // Counted here as well as below: a reader that is closed is gone before it can be
+        // told that it is no longer being read.
+        .onDisappear {
+            isOnScreen = false
+            endReading()
+        }
+        .onChange(of: isBeingRead, initial: true) { _, reading in
+            if reading {
+                session.begin(at: .now, showing: model.rangeOnScreen)
+            } else {
+                endReading()
+            }
+        }
+        .onChange(of: model.rangeOnScreen) { _, screen in
+            let (sample, finishedBook) = session.showed(
+                screen, in: model.text, pagesPerSpread: model.pagesPerSpread, isJapanese: model.isJapanese,
+                isTimed: !isReadingAloud, at: .now)
+            stats.record(sample, isJapanese: model.isJapanese)
+            if finishedBook {
+                stats.markFinished(book.id)
+                stats.refreshWidget()
+            }
+        }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .sheet(isPresented: $isShowingMarks) {
             MarksView(bookID: book.id, text: model.text, pageNumber: { model.pageNumber(containing: $0) }) { mark in
@@ -404,6 +433,20 @@ struct ReaderView: View {
         Binding(
             get: { readAloud.voiceProblem(in: book.id) != nil },
             set: { if !$0 { readAloud.clearVoiceProblem() } })
+    }
+
+    /// True while the book's pages are in front of the reader: the book is open and showing,
+    /// with no other screen over it, in an app that is in the foreground. Time spent so
+    /// counts as reading.
+    private var isBeingRead: Bool {
+        isOnScreen && model.state == .ready && scenePhase == .active && !isFocusing && !isStudying
+    }
+
+    /// Counts the time on the page so far, and has the widget show the new figures. Does
+    /// nothing when no reading is being timed.
+    private func endReading() {
+        stats.record(session.pause(at: .now), isJapanese: model.isJapanese)
+        stats.refreshWidget()
     }
 
     /// True while this window's book is the one being read aloud.
