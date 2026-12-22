@@ -46,22 +46,13 @@ enum StudyLanguage {
         Locale.current.localizedString(forLanguageCode: code) ?? code
     }
 
-    /// Requests and answers go to the console in debug builds only: they carry the book's text
-    /// and whatever the reader wrote, which do not belong in a release build's log.
-    @MainActor
-    static var exchangeLog: AIExchangeLog? {
-        #if DEBUG
-        .console(label: "Books")
-        #else
-        nil
-        #endif
-    }
-
     /// The one client every teacher asks through. AIKit's own cache is off: `LessonStore` is
     /// what keeps explanations. In debug builds each request is logged to the console, with
-    /// the reader's note when an explanation is being replaced.
+    /// the reader's note when an explanation is being replaced. AIKit's console log (3.1.0
+    /// or later) prints nothing in a release build: requests carry the book's text and
+    /// whatever the reader wrote, which do not belong in a release build's log.
     @MainActor
-    static let client = AIClient(cache: nil, timeout: lessonTimeout(for: .english), log: exchangeLog)
+    static let client = AIClient(cache: nil, timeout: lessonTimeout(for: .english), log: .console(label: "Books"))
 
     /// How many seconds a lesson in a language may take to write. A Japanese lesson covers
     /// every word and kanji, so it takes longer.
@@ -443,8 +434,10 @@ final class StudyModel {
         }
     }
 
-    /// What to tell the reader when the model could not explain a sentence. AIKit's own
-    /// messages speak of what the person typed, and here they typed nothing.
+    /// What to tell the reader when the model could not explain a sentence. The reader typed
+    /// nothing, so nothing here asks them to rephrase. AIKit has messages for that case too
+    /// (`AIError.message(for: .supplied)`), but they cannot say "this sentence" or that the
+    /// reader can move on, and for an unknown failure they show the system's own wording.
     static func message(for error: any Error) -> String {
         switch error as? AIError {
         case .guardrail: "Apple Intelligence's safety filter stopped the explanation of this sentence. You can try again, or move on."
