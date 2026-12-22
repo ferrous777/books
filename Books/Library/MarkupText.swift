@@ -49,7 +49,7 @@ enum MarkupText {
                     index = close?.upperBound ?? end
                     continue
                 }
-                guard let close = markup[index...].firstIndex(of: ">") else { break }
+                guard let close = tagEnd(in: markup, from: index) else { break }
                 let tag = markup[markup.index(after: index)..<close]
                 index = markup.index(after: close)
                 guard let first = tag.first, first != "!", first != "?" else { continue }
@@ -92,6 +92,25 @@ enum MarkupText {
             }
         }
         return builder.finished()
+    }
+
+    /// Where the tag that opens at `start` closes: its first `>` that is not inside a quoted
+    /// attribute, as in `<p title="A > B">`. `nil` for a tag the page ends inside.
+    static func tagEnd(in markup: String, from start: String.Index) -> String.Index? {
+        var quote: Character?
+        var index = markup.index(after: start)
+        while index < markup.endIndex {
+            let character = markup[index]
+            if let open = quote {
+                if character == open { quote = nil }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character == ">" {
+                return index
+            }
+            index = markup.index(after: index)
+        }
+        return nil
     }
 
     /// The value of an attribute in a tag's inside, such as `alt` in `img alt="A map" src="…"`.

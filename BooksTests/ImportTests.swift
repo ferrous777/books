@@ -130,6 +130,13 @@ struct MarkupTextTests {
         ])
     }
 
+    @Test func aQuotedAttributeMayHoldAnAngleBracket() {
+        let content = MarkupText.content(of: "<p title=\"A > B\">Hello</p><p data-x='1 > 0' class=\"it's\">吾輩は<ruby>猫<rt>ねこ</rt></ruby></p>")
+        #expect(content.text == "Hello\n\n吾輩は猫")
+        #expect(content.ruby == [RubySpan(location: 10, length: 1, reading: "ねこ")], "what follows keeps its place")
+        #expect(MarkupText.content(of: "<p>cut off <a href=\"x").text == "cut off")
+    }
+
     @Test func anAttributeIsFoundByItsWholeName() {
         #expect(MarkupText.attribute("alt", in: "img data-alt=\"no\" alt='A map' src=\"m.png\"") == "A map")
         #expect(MarkupText.attribute("alt", in: "img src=m.png alt=map /") == "map")
@@ -188,6 +195,51 @@ struct EPUBTests {
         files[2].text = SampleEPUB.package.replacingOccurrences(of: "<dc:title>The Sample &amp; Its Chapters</dc:title>", with: "")
         let book = try ImportedBook.read(makeZip(files), named: "My Book.epub")
         #expect(book.title == "My Book")
+    }
+
+    /// Chapters are chosen by what the package says they are, not by what their files are called.
+    @Test func aChapterIsReadWhateverItsFileIsCalled() throws {
+        var files = SampleEPUB.files
+        files[2].text = SampleEPUB.package.replacingOccurrences(of: "text/chapter%202.xhtml", with: "text/two.xht")
+        files[4].name = "OEBPS/text/two.xht"
+        let book = try ImportedBook.read(makeZip(files), named: "sample.epub")
+        #expect(book.content.text.contains("Nobody answered.\n\nChapter Two"))
+    }
+
+    /// A book that lists a chapter its file lacks is not opened with a hole in it.
+    @Test func aBookMissingAChapterIsRefused() {
+        var files = SampleEPUB.files
+        files.remove(at: 4)
+        #expect(throws: ImportedBook.Failure.incomplete) { try ImportedBook.read(makeZip(files), named: "sample.epub") }
+        // Undecodable is missing too.
+        files = SampleEPUB.files
+        let zip = makeZip(files)
+        var broken = [UInt8](zip)
+        let marker = Array("<html><body><h2>".utf8)
+        let at = (0..<(broken.count - marker.count)).first { Array(broken[$0..<($0 + marker.count)]) == marker }!
+        broken[at + 2] = 0
+        #expect(throws: ImportedBook.Failure.incomplete) { try ImportedBook.read(Data(broken), named: "sample.epub") }
+    }
+
+    /// Chapters that each fit, and together do not, are refused before they are unpacked;
+    /// files the book does not list cost nothing.
+    @Test func aBookIsHeldToABudgetForAllItsTextTogether() throws {
+        let files = SampleEPUB.files + [("OEBPS/extra/unlisted.xhtml", String(repeating: "x", count: 50_000))]
+        let listed = SampleEPUB.container.utf8.count + SampleEPUB.package.utf8.count
+            + SampleEPUB.chapter1.utf8.count + SampleEPUB.chapter2.utf8.count
+        let zip = makeZip(files)
+        #expect(try EPUB.read(zip, fallbackTitle: "", budget: listed).author == "A. Writer")
+        #expect(throws: ImportedBook.Failure.tooBig) { try EPUB.read(zip, fallbackTitle: "", budget: listed - 1) }
+        #expect(throws: ImportedBook.Failure.tooBig) { try EPUB.read(zip, fallbackTitle: "", budget: SampleEPUB.chapter1.utf8.count) }
+    }
+
+    @Test func theArchiveIsListedWithoutUnpackingAndFilesAreTakenOneAtATime() throws {
+        let archive = try ZipReader.Archive(makeZip(SampleEPUB.files))
+        #expect(archive.items.map(\.name) == SampleEPUB.files.map(\.name))
+        let item = try #require(archive.item(named: "OEBPS/style.css"))
+        #expect(item.size == 15)
+        #expect(try archive.data(for: item) == Data("p { margin: 0 }".utf8))
+        #expect(archive.item(named: "nothing") == nil)
     }
 
     @Test func chapterAddressesAreResolvedFromThePackagesFolder() {
@@ -310,7 +362,15 @@ struct ImportedLibraryTests {
         await model.load()
         #expect(model.state == .failed, "the reader says the file is not here")
 
+        #expect(tablet.textRevisions[id] == nil)
         #expect(try tablet.add(imported, fileName: "a (1).txt") == id)
+        #expect(tablet.textRevisions[id] == 1, "the reader showing the book is told its text has come")
+        // The same reader, still showing the book, opens it at the synced place.
+        model.setLayout(style: PageStyle(fontSize: 18), pageSize: CGSize(width: 340, height: 620), pagesPerSpread: 1)
+        await model.load()
+        #expect(model.state == .ready)
+        try #require(model.pages.count > 1)
+        #expect(model.rangeOnScreen?.contains(700) == true)
         #expect(tablet.books.count == 1)
         #expect(tablet.book(id: id)?.position == 700)
         #expect(try await tablet.text(for: arrived) == imported.content.text)

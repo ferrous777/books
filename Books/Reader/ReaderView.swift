@@ -44,6 +44,11 @@ struct ReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .task { await model.load() }
+        // The text of a book that could not be opened has arrived, as when the file of a book
+        // synced from another device is opened here: open it without being asked.
+        .onChange(of: library.textRevisions[book.id]) { _, _ in
+            if model.state == .failed { Task { await model.load() } }
+        }
         .onDisappear { if isReadingAloud { readAloud.stop() } }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .sheet(isPresented: $isShowingMarks) {

@@ -17,12 +17,18 @@ struct ImportedBook: Equatable, Sendable {
         case protected
         /// A file with no text to read in it.
         case empty
+        /// An EPUB that lists a chapter the file does not hold, or holds unreadably.
+        case incomplete
+        /// An EPUB whose text is more than the app will unpack.
+        case tooBig
 
         var message: String {
             switch self {
             case .unreadable: "This file could not be read. Books can be opened from EPUB and plain-text files."
             case .protected: "This book is copy-protected, so its text cannot be read here."
             case .empty: "There is no text to read in this file."
+            case .incomplete: "Part of this book is missing from the file, so it was not opened."
+            case .tooBig: "This book is too big to open here."
             }
         }
     }
@@ -115,28 +121,40 @@ enum PlainText {
 /// Reads the text of an EPUB: a zip archive of HTML chapters, with a package file that
 /// names the book and lists its chapters in reading order.
 enum EPUB {
-    static func read(_ data: Data, fallbackTitle: String) throws -> ImportedBook {
-        // Pictures, fonts and style sheets are left packed: only the text is wanted.
-        let wanted: Set<String> = ["xml", "opf", "xhtml", "html", "htm", "ncx"]
-        let entries: [ZipReader.Entry]
+    /// The most text, in bytes once unpacked, that a book's package file and chapters may
+    /// come to together. The longest novels are a few megabytes; a file past this is not
+    /// a book to read, and unpacking it could use up the device's memory.
+    static let textBudget = 64 * 1024 * 1024
+
+    /// - Parameter budget: The most the package file and chapters may unpack to, together.
+    static func read(_ data: Data, fallbackTitle: String, budget: Int = textBudget) throws -> ImportedBook {
+        let archive: ZipReader.Archive
         do {
-            entries = try ZipReader.entries(in: data) { name in
-                wanted.contains((name as NSString).pathExtension.lowercased())
-            }
+            archive = try ZipReader.Archive(data)
         } catch {
             throw ImportedBook.Failure.unreadable
         }
-        var files: [String: Data] = [:]
-        for entry in entries {
-            files[entry.name] = entry.data
+        // Files are unpacked one at a time, and only those the book's own list names:
+        // pictures, fonts and anything else in the archive stay packed.
+        var remaining = budget
+        func unpack(_ name: String) throws -> Data? {
+            guard let item = archive.item(named: name) else { return nil }
+            guard item.size <= remaining else { throw ImportedBook.Failure.tooBig }
+            remaining -= item.size
+            do {
+                return try archive.data(for: item)
+            } catch {
+                throw ImportedBook.Failure.unreadable
+            }
         }
+
         // Fonts may be scrambled in a book that is free to read; anything else locked is the text.
-        if let encryption = files["META-INF/encryption.xml"], isProtected(encryption) {
+        if let encryption = try unpack("META-INF/encryption.xml"), isProtected(encryption) {
             throw ImportedBook.Failure.protected
         }
-        guard let container = files["META-INF/container.xml"],
+        guard let container = try unpack("META-INF/container.xml"),
               let packagePath = XMLScan.elements(named: "rootfile", in: container).first?["full-path"],
-              let packageData = files[packagePath] else {
+              let packageData = try unpack(packagePath) else {
             throw ImportedBook.Failure.unreadable
         }
         let package = Package(packageData)
@@ -144,8 +162,11 @@ enum EPUB {
 
         var content = BookContent(text: "")
         for href in package.chapters {
-            let path = resolved(href, in: folder)
-            guard let chapter = files[path], let markup = PlainText.decoded(chapter) else { continue }
+            // A chapter the book lists and the file lacks would leave a hole in the text,
+            // and give the book the id of some other, shorter text.
+            guard let chapter = try unpack(resolved(href, in: folder)), let markup = PlainText.decoded(chapter) else {
+                throw ImportedBook.Failure.incomplete
+            }
             let piece = MarkupText.content(of: markup)
             guard !piece.text.isEmpty else { continue }
             if !content.text.isEmpty { content.text += "\n\n" }
@@ -206,9 +227,11 @@ enum EPUB {
             var hrefs: [String: String] = [:]
             for item in scan.elements(named: "item") {
                 guard let id = item["id"], let href = item["href"] else { continue }
-                let type = item["media-type"] ?? ""
-                // Chapters are HTML. A package may list pictures in its reading order too.
-                if type.isEmpty || type.contains("html") || type.contains("xml") {
+                // Chapters are HTML, whatever their files are called. A package may list
+                // pictures in its reading order too, which are passed over.
+                let type = (item["media-type"] ?? "").lowercased()
+                let kind = (href as NSString).pathExtension.lowercased()
+                if type.contains("html") || (type.isEmpty && ["xhtml", "html", "htm", "xht"].contains(kind)) {
                     hrefs[id] = href
                 }
             }

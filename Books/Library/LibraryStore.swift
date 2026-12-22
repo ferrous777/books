@@ -12,6 +12,10 @@ final class LibraryStore {
     private(set) var downloading: Set<String> = []
     /// True once iCloud reports the library is too big to sync. Changes stay on this device.
     private(set) var syncIsFull = false
+    /// How many times each book's text has been saved on this device since launch. A reader
+    /// that could not open a book watches it, to try again when the text arrives: as when a
+    /// book from a file, synced from another device, has its file opened here.
+    private(set) var textRevisions: [String: Int] = [:]
 
     /// How long a removed book's record is kept so the removal reaches other devices. After
     /// that it is deleted, which keeps the library under iCloud's key-value limits. A device
@@ -192,6 +196,7 @@ final class LibraryStore {
         } else {
             try JSONEncoder().encode(content.ruby).write(to: rubyURL(for: id), options: .atomic)
         }
+        textRevisions[id, default: 0] += 1
     }
 
     private func removeFiles(for id: String) {
