@@ -44,6 +44,11 @@ struct ReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .task { await model.load() }
+        // The text of a book that could not be opened has arrived, as when the file of a book
+        // synced from another device is opened here: open it without being asked.
+        .onChange(of: library.textRevisions[book.id]) { _, _ in
+            if model.state == .failed { Task { await model.load() } }
+        }
         .onDisappear { if isReadingAloud { readAloud.stop() } }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .sheet(isPresented: $isShowingMarks) {
@@ -90,6 +95,14 @@ struct ReaderView: View {
         case .loading:
             ProgressView("Opening book")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .failed where book.source.isFile:
+            // There is nowhere to download a file of the reader's own from.
+            ContentUnavailableView {
+                Label("This book's file isn't on this device", systemImage: "doc.badge.arrow.up")
+            } description: {
+                Text("It was opened from a file on another device. Open the same file here, with Open a file in the library, and it carries on from your place.")
+            }
+            .accessibilityIdentifier("reader.fileMissing")
         case .failed:
             ContentUnavailableView {
                 Label("Couldn't open this book", systemImage: "wifi.slash")

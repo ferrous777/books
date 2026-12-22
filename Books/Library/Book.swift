@@ -9,6 +9,9 @@ enum TextSource: Codable, Hashable, Sendable {
     /// Aozora Bunko, by the path of the work's zipped text file on aozora.gr.jp, such as
     /// `cards/000879/files/92_ruby_164.zip`. Proofread Japanese text with furigana.
     case aozora(String)
+    /// A file of the reader's own, by its name. There is nowhere to download it from: the
+    /// text is on the devices the file was opened on, and nowhere else.
+    case file(String)
 
     var url: URL? {
         switch self {
@@ -20,7 +23,15 @@ enum TextSource: Codable, Hashable, Sendable {
             URL(string: "https://archive.org/download/\(id)/\(id)_djvu.txt")
         case .aozora(let path):
             URL(string: "https://www.aozora.gr.jp/\(path)")
+        case .file:
+            nil
         }
+    }
+
+    /// True for a book opened from a file, whose text cannot be downloaded.
+    var isFile: Bool {
+        if case .file = self { return true }
+        return false
     }
 
     var name: String {
@@ -28,6 +39,7 @@ enum TextSource: Codable, Hashable, Sendable {
         case .gutenberg: "Project Gutenberg"
         case .internetArchive: "Internet Archive"
         case .aozora: "Aozora Bunko"
+        case .file: "Your file"
         }
     }
 }
