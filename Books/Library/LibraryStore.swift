@@ -94,6 +94,37 @@ final class LibraryStore {
             language: Self.language(of: source)))
     }
 
+    /// Adds a book read from a file of the reader's own, and returns its id.
+    ///
+    /// The id comes from the text, so the same file opened on another device is the same
+    /// book: its record, place and marks sync, and opening the file there supplies the
+    /// text, which is never uploaded. Opening a file already in the library changes nothing
+    /// but to put its text back if it was missing.
+    @discardableResult
+    func add(_ imported: ImportedBook, fileName: String) throws -> Book.ID {
+        let id = imported.id
+        try save(imported.content, for: id)
+        let length = imported.content.text.utf16.count
+        if var existing = book(id: id) {
+            if existing.length != length {
+                existing.length = length
+                store(existing, touching: false)
+            }
+            return id
+        }
+        let date = now()
+        store(Book(
+            id: id, title: imported.title, author: imported.author, year: nil, coverID: nil,
+            source: .file(fileName), addedAt: date, length: length, updatedAt: date, language: imported.language))
+        return id
+    }
+
+    /// True when a book's text is on this device. A book opened from a file on another
+    /// device arrives without it.
+    func hasText(for book: Book) -> Bool {
+        FileManager.default.fileExists(atPath: textURL(for: book.id).path)
+    }
+
     func remove(_ book: Book) {
         guard var record = records[book.id] else { return }
         record.isDeleted = true
@@ -197,7 +228,9 @@ final class LibraryStore {
         var changed = false
         for (id, theirs) in remoteByID where (records[id]?.updatedAt ?? .distantPast) < theirs.updatedAt {
             // Saved text belongs to one source: positions in another edition do not match it.
-            if theirs.isDeleted || records[id]?.source != theirs.source {
+            // A file's id is made from its text: whatever each device's copy was called, it is the same text.
+            let sameText = records[id]?.source == theirs.source || (records[id]?.source.isFile == true && theirs.source.isFile)
+            if theirs.isDeleted || !sameText {
                 removeFiles(for: id)
             }
             records[id] = theirs

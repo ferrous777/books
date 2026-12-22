@@ -55,6 +55,7 @@ enum BookText {
         case .gutenberg: reflowed(strippingGutenbergBoilerplate(raw))
         case .internetArchive: reflowed(raw)
         case .aozora: AozoraText.parse(raw).text
+        case .file: PlainText.paragraphs(raw)
         }
     }
 }

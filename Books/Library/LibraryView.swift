@@ -10,6 +10,9 @@ struct LibraryView: View {
     @State private var isSearching = false
     @State private var isTraining = false
     @State private var isShowingCredits = false
+    @State private var isOpeningFile = false
+    /// Why the file last picked could not be opened as a book.
+    @State private var fileProblem: String?
 
     var body: some View {
         List(selection: $selection) {
@@ -44,10 +47,11 @@ struct LibraryView: View {
                 ContentUnavailableView {
                     Label("No books yet", systemImage: "books.vertical")
                 } description: {
-                    Text("Find a public-domain book to start reading.")
+                    Text("Find a public-domain book to start reading, or open an EPUB or text file of your own.")
                 } actions: {
                     Button("Find a book") { isSearching = true }
                         .buttonStyle(.kind(.primary, expandsHorizontally: false))
+                    Button("Open a file") { isOpeningFile = true }
                 }
             }
         }
@@ -61,9 +65,22 @@ struct LibraryView: View {
                 Button("About and credits", systemImage: "info.circle") { isShowingCredits = true }
             }
             ToolbarItem(placement: .primaryAction) {
+                Button("Open a file", systemImage: "folder") { isOpeningFile = true }
+                    .keyboardShortcut("o", modifiers: .command)
+                    .accessibilityIdentifier("library.openFile")
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button("Find a book", systemImage: "plus") { isSearching = true }
                     .keyboardShortcut("f", modifiers: .command)
             }
+        }
+        .fileImporter(isPresented: $isOpeningFile, allowedContentTypes: ImportedBook.contentTypes) { result in
+            open(result)
+        }
+        .alert("Couldn't open that file", isPresented: Binding(get: { fileProblem != nil }, set: { if !$0 { fileProblem = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(fileProblem ?? "")
         }
         .sheet(isPresented: $isSearching) {
             SearchView()
@@ -73,6 +90,24 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $isTraining) {
             TrainingView(selectedBookID: selection)
+        }
+    }
+
+    /// Reads the file the reader picked, adds it to the library and opens it.
+    private func open(_ result: Result<URL, any Error>) {
+        guard case .success(let url) = result else {
+            fileProblem = ImportedBook.Failure.unreadable.message
+            return
+        }
+        Task {
+            do {
+                let book = try await ImportedBook.read(contentsOf: url)
+                selection = try library.add(book, fileName: url.lastPathComponent)
+            } catch let failure as ImportedBook.Failure {
+                fileProblem = failure.message
+            } catch {
+                fileProblem = ImportedBook.Failure.unreadable.message
+            }
         }
     }
 }

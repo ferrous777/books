@@ -24,7 +24,9 @@ enum ZipReader {
     static let sizeLimit = 64 * 1024 * 1024
 
     /// Every file in the archive, in the archive's order. Folders are left out.
-    static func entries(in archive: Data) throws -> [Entry] {
+    /// - Parameter isWanted: Given a file's name, says whether to unpack it. Files it
+    ///   turns down are skipped unread, such as the pictures in an EPUB.
+    static func entries(in archive: Data, where isWanted: (String) -> Bool = { _ in true }) throws -> [Entry] {
         let bytes = [UInt8](archive)
         func u16(_ at: Int) -> Int { Int(bytes[at]) | Int(bytes[at + 1]) << 8 }
         func u32(_ at: Int) -> Int { u16(at) | u16(at + 2) << 16 }
@@ -58,7 +60,7 @@ enum ZipReader {
                 ?? String(decoding: nameBytes, as: UTF8.self)
             cursor += 46 + nameLength + extraLength + commentLength
 
-            guard !name.hasSuffix("/") else { continue }
+            guard !name.hasSuffix("/"), isWanted(name) else { continue }
             guard flags & 0x1 == 0, size <= sizeLimit else { throw ZipError.unsupported }
             // The file's bytes follow its own header, whose name and extra field may
             // differ in length from the directory's copy.

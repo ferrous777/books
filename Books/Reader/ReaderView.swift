@@ -90,6 +90,14 @@ struct ReaderView: View {
         case .loading:
             ProgressView("Opening book")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .failed where book.source.isFile:
+            // There is nowhere to download a file of the reader's own from.
+            ContentUnavailableView {
+                Label("This book's file isn't on this device", systemImage: "doc.badge.arrow.up")
+            } description: {
+                Text("It was opened from a file on another device. Open the same file here, with Open a file in the library, and it carries on from your place.")
+            }
+            .accessibilityIdentifier("reader.fileMissing")
         case .failed:
             ContentUnavailableView {
                 Label("Couldn't open this book", systemImage: "wifi.slash")
