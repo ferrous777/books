@@ -89,10 +89,12 @@ struct ReadingWidgetView: View {
                         .minimumScaleFactor(0.6)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    if let speed = entry.snapshot.wordsPerMinute {
-                        Text("\(speed) words a minute")
+                    ForEach(entry.snapshot.speeds, id: \.self) { speed in
+                        Text(speed)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

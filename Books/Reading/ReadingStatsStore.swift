@@ -57,12 +57,23 @@ final class ReadingStatsStore {
 
     // MARK: - Recording
 
-    /// Adds a stretch of reading to the day it happened on.
+    /// Adds a stretch of reading that ended at a time. Its seconds are the ones just before
+    /// then, and go to the day each fell on, so reading across midnight counts for both
+    /// days. Its pages, and what speed is worked out from, go to the day it ended on.
     func record(_ sample: ReadingSession.Sample, isJapanese: Bool = false, at date: Date = .now) {
         guard !sample.isEmpty else { return }
+        var end = date
+        var remaining = max(sample.seconds, 0)
+        while remaining > 0.0005 {
+            // The start of the day `end` is in, or of the day before when `end` is midnight itself.
+            let dayStart = calendar.startOfDay(for: end.addingTimeInterval(-0.001))
+            let part = min(remaining, max(end.timeIntervalSince(dayStart), 0.001))
+            days[ReadingSnapshot.name(of: dayStart, calendar: calendar), default: Day()].seconds += part
+            remaining -= part
+            end = dayStart
+        }
         let name = ReadingSnapshot.name(of: date, calendar: calendar)
         var day = days[name] ?? Day()
-        day.seconds += sample.seconds
         day.pages += sample.pages
         if isJapanese {
             day.characters += sample.timedUnits
@@ -71,7 +82,7 @@ final class ReadingStatsStore {
             day.words += sample.timedUnits
             day.wordSeconds += sample.timedSeconds
         }
-        days[name] = day
+        if day != Day() { days[name] = day }
         save()
     }
 
@@ -136,7 +147,7 @@ final class ReadingStatsStore {
         let recent = days.sorted { $0.key < $1.key }.suffix(7)
         return ReadingSnapshot(
             days: recent.map { ReadingSnapshot.Day(day: $0.key, seconds: $0.value.seconds, pages: $0.value.pages) },
-            booksFinished: booksFinished, wordsPerMinute: wordsPerMinute)
+            booksFinished: booksFinished, wordsPerMinute: wordsPerMinute, charactersPerMinute: charactersPerMinute)
     }
 
     private func save() {

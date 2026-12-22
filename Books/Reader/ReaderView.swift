@@ -64,20 +64,19 @@ struct ReaderView: View {
         }
         .onChange(of: isBeingRead, initial: true) { _, reading in
             if reading {
-                session.begin(at: .now, showing: model.rangeOnScreen)
+                session.begin(at: .now, spread: spreadOnScreen, isReadAloud: isReadingAloud)
             } else {
                 endReading()
             }
         }
-        .onChange(of: model.rangeOnScreen) { _, screen in
-            let (sample, finishedBook) = session.showed(
-                screen, in: model.text, pagesPerSpread: model.pagesPerSpread, isJapanese: model.isJapanese,
-                isTimed: !isReadingAloud, at: .now)
-            stats.record(sample, isJapanese: model.isJapanese)
-            if finishedBook {
-                stats.markFinished(book.id)
-                stats.refreshWidget()
-            }
+        // The reader went somewhere other than on to the next page: back, to a bookmark or a
+        // tapped word, or the pages were laid out again. Page turns are noted where they are made.
+        .onChange(of: spreadOnScreen) { _, spread in
+            guard session.spread != spread else { return }
+            stats.record(session.moved(to: spread, isReadAloud: isReadingAloud, at: .now), isJapanese: model.isJapanese)
+        }
+        .onChange(of: isReadingAloud) { _, reading in
+            if reading { session.readAloudStarted() }
         }
         .sheet(isPresented: $isChoosingVoice) { voiceSheet }
         .sheet(isPresented: $isShowingMarks) {
@@ -269,8 +268,35 @@ struct ReaderView: View {
 
     private func turn(by spreads: Int) {
         turnsForward = spreads > 0
-        withAnimation(.easeInOut(duration: 0.25)) {
-            model.turn(by: spreads)
+        notingPageTurn {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                model.turn(by: spreads)
+            }
+        }
+    }
+
+    /// The spread showing, once the book has pages.
+    private var spreadOnScreen: Int? {
+        model.pages.isEmpty ? nil : model.spread
+    }
+
+    /// Makes a move that may turn the page, and if it turned to the very next spread, counts
+    /// the pages that were showing as read. Only the reader's own page turns and those of
+    /// reading aloud come through here; a jump that happens to land on the next spread does not.
+    private func notingPageTurn(_ move: () -> Void) {
+        let before = spreadOnScreen
+        let read = model.rangeOnScreen
+        let pages = model.pageIndexes(inSpread: model.spread).count
+        move()
+        guard let before, let read, model.spread == before + 1 else { return }
+        let (sample, finishedBook) = session.turnedPage(
+            to: model.spread, pagesRead: pages,
+            units: ReadingSession.units(in: model.text, range: read, isJapanese: model.isJapanese),
+            isLastSpread: model.spread == model.spreadCount - 1, isReadAloud: isReadingAloud, at: .now)
+        stats.record(sample, isJapanese: model.isJapanese)
+        if finishedBook {
+            stats.markFinished(book.id)
+            stats.refreshWidget()
         }
     }
 
@@ -463,7 +489,9 @@ struct ReaderView: View {
             bookID: book.id, text: model.text, at: model.startOffset, language: speechLanguage,
             title: book.title, author: book.author,
             onMove: { [model] offset, jumped in
-                withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset, allowingBack: jumped) }
+                let follow = { withAnimation(.easeInOut(duration: 0.25)) { model.follow(offset: offset, allowingBack: jumped) } }
+                // The voice reaching the next page has read this one; a tap or a skip has not.
+                if jumped { follow() } else { notingPageTurn(follow) }
             },
             onStop: { [model] offset in model.moveCursor(to: offset) })
     }

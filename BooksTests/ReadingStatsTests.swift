@@ -7,59 +7,110 @@ private func at(_ seconds: TimeInterval) -> Date {
 }
 
 struct ReadingSessionTests {
-    static let text = (1...30).map { "Paragraph \($0) has exactly eight words in it." }.joined(separator: "\n\n")
+    typealias Sample = ReadingSession.Sample
 
     @Test func timeIsCountedBetweenEventsAndOnlyWhileReading() {
         var session = ReadingSession()
         #expect(session.pause(at: at(10)).isEmpty, "nothing was being read")
-        #expect(session.turned(pagesRead: 1, units: 200, isTimed: true, at: at(10)).isEmpty)
+        #expect(session.moved(to: 3, at: at(10)).isEmpty)
+        #expect(session.turnedPage(to: 4, pagesRead: 1, units: 200, isLastSpread: true, isReadAloud: false, at: at(10)).sample.isEmpty)
 
-        session.begin(at: at(0))
+        session.begin(at: at(0), spread: 4)
         #expect(session.isRunning)
-        session.begin(at: at(20))
-        #expect(session.pause(at: at(45)) == ReadingSession.Sample(seconds: 45), "beginning twice does not start again")
+        session.begin(at: at(20), spread: 4)
+        #expect(session.pause(at: at(45)) == Sample(seconds: 45), "beginning twice does not start again")
         #expect(!session.isRunning)
         #expect(session.pause(at: at(90)).isEmpty, "paused time is not counted")
-        session.begin(at: at(100))
+        session.begin(at: at(100), spread: 4)
         #expect(session.pause(at: at(130)).seconds == 30)
     }
 
     @Test func aPageReadAtTheReadersPaceCountsTowardsSpeed() {
         var session = ReadingSession()
-        session.begin(at: at(0))
-        let sample = session.turned(pagesRead: 1, units: 250, isTimed: true, at: at(60))
-        #expect(sample == ReadingSession.Sample(seconds: 60, pages: 1, timedUnits: 250, timedSeconds: 60))
-        // The next page is timed from this turn.
-        #expect(session.turned(pagesRead: 2, units: 500, isTimed: true, at: at(150)).timedSeconds == 90)
+        session.begin(at: at(0), spread: 0)
+        var result = session.turnedPage(to: 1, pagesRead: 1, units: 250, isLastSpread: false, isReadAloud: false, at: at(60))
+        #expect(result.sample == Sample(seconds: 60, pages: 1, timedUnits: 250, timedSeconds: 60))
+        #expect(!result.finishedBook)
+        #expect(session.spread == 1)
+        // The next page is timed from this turn; a spread of two pages counts two.
+        result = session.turnedPage(to: 2, pagesRead: 2, units: 500, isLastSpread: true, isReadAloud: false, at: at(150))
+        #expect(result.sample == Sample(seconds: 90, pages: 2, timedUnits: 500, timedSeconds: 90))
+        #expect(result.finishedBook, "the last pages were reached by reading up to them")
     }
 
-    @Test func aPageFlickedPastIsNotAPageRead() {
+    @Test func aPageFlickedPastIsNotAPageReadNorAFinish() {
         var session = ReadingSession()
-        session.begin(at: at(0))
-        let sample = session.turned(pagesRead: 1, units: 250, isTimed: true, at: at(1))
-        #expect(sample == ReadingSession.Sample(seconds: 1))
+        session.begin(at: at(0), spread: 0)
+        let result = session.turnedPage(to: 1, pagesRead: 1, units: 250, isLastSpread: true, isReadAloud: false, at: at(1))
+        #expect(result.sample == Sample(seconds: 1))
+        #expect(!result.finishedBook)
     }
 
     @Test func aPageLeftOpenCountsOnlyUpToTheLimitAndNotTowardsSpeed() {
         var session = ReadingSession()
-        session.begin(at: at(0))
-        let sample = session.turned(pagesRead: 1, units: 250, isTimed: true, at: at(3_600))
-        #expect(sample == ReadingSession.Sample(seconds: ReadingSession.idleLimit, pages: 1))
-        session.begin(at: at(4_000))
+        session.begin(at: at(0), spread: 0)
+        let sample = session.turnedPage(to: 1, pagesRead: 1, units: 250, isLastSpread: false, isReadAloud: false, at: at(3_600)).sample
+        #expect(sample == Sample(seconds: ReadingSession.idleLimit, pages: 1))
+        _ = session.pause(at: at(3_610))
+        session.begin(at: at(4_000), spread: 1)
         #expect(session.pause(at: at(40_000)).seconds == ReadingSession.idleLimit)
+    }
+
+    /// The phone is locked part-way down a page. The page is timed over both sittings,
+    /// and each second is counted towards the day once.
+    @Test func aPageReadInTwoSittingsIsTimedOverBoth() {
+        var session = ReadingSession()
+        session.begin(at: at(0), spread: 7)
+        #expect(session.pause(at: at(55)) == Sample(seconds: 55))
+        session.begin(at: at(500), spread: 7)
+        let late = session.turnedPage(to: 8, pagesRead: 1, units: 250, isLastSpread: false, isReadAloud: false, at: at(505)).sample
+        #expect(late == Sample(seconds: 5, pages: 1, timedUnits: 250, timedSeconds: 60), "five new seconds; sixty on the page")
+
+        // Turned two seconds after coming back: still a page read, over all its time.
+        _ = session.pause(at: at(640))
+        session.begin(at: at(700), spread: 8)
+        let quick = session.turnedPage(to: 9, pagesRead: 1, units: 300, isLastSpread: false, isReadAloud: false, at: at(702)).sample
+        #expect(quick == Sample(seconds: 2, pages: 1, timedUnits: 300, timedSeconds: 137))
+
+        // Coming back to some other page starts that page afresh.
+        _ = session.pause(at: at(760))
+        session.begin(at: at(800), spread: 20)
+        #expect(session.earlierOnPage == 0)
     }
 
     @Test func readingAloudCountsTimeAndPagesButNotSpeed() {
         var session = ReadingSession()
-        session.begin(at: at(0))
-        let sample = session.turned(pagesRead: 1, units: 250, isTimed: false, at: at(80))
-        #expect(sample == ReadingSession.Sample(seconds: 80, pages: 1))
+        session.begin(at: at(0), spread: 0, isReadAloud: true)
+        var sample = session.turnedPage(to: 1, pagesRead: 1, units: 250, isLastSpread: false, isReadAloud: true, at: at(80)).sample
+        #expect(sample == Sample(seconds: 80, pages: 1))
+
+        // Stopped just before the reader turns the page by hand: the voice read most of it.
+        sample = session.turnedPage(to: 2, pagesRead: 1, units: 250, isLastSpread: false, isReadAloud: false, at: at(160)).sample
+        #expect(sample == Sample(seconds: 80, pages: 1), "the page began under the voice")
+
+        // Started part-way down a page read by eye, and stopped again before the turn.
+        session.readAloudStarted()
+        sample = session.turnedPage(to: 3, pagesRead: 1, units: 250, isLastSpread: false, isReadAloud: false, at: at(240)).sample
+        #expect(sample == Sample(seconds: 80, pages: 1))
+
+        // The page after is the reader's own again.
+        sample = session.turnedPage(to: 4, pagesRead: 1, units: 250, isLastSpread: false, isReadAloud: false, at: at(300)).sample
+        #expect(sample == Sample(seconds: 60, pages: 1, timedUnits: 250, timedSeconds: 60))
     }
 
+    /// A bookmark on the very next spread, even the book's last, is a jump: nothing was read.
     @Test func goingBackOrJumpingCountsTimeOnly() {
         var session = ReadingSession()
-        session.begin(at: at(0))
-        #expect(session.turned(pagesRead: 0, units: 0, isTimed: true, at: at(30)) == ReadingSession.Sample(seconds: 30))
+        session.begin(at: at(0), spread: 5)
+        #expect(session.moved(to: 6, at: at(30)) == Sample(seconds: 30))
+        #expect(session.spread == 6)
+        #expect(session.moved(to: 2, at: at(40)) == Sample(seconds: 10))
+        // The page jumped to is timed from the jump.
+        let sample = session.turnedPage(to: 3, pagesRead: 1, units: 100, isLastSpread: false, isReadAloud: false, at: at(70)).sample
+        #expect(sample == Sample(seconds: 30, pages: 1, timedUnits: 100, timedSeconds: 30))
+        // Pages laid out again mid-page: the page's time starts again.
+        #expect(session.moved(to: nil, at: at(80)) == Sample(seconds: 10))
+        #expect(session.earlierOnPage == 0)
     }
 
     @Test func wordsAndJapaneseCharactersAreCounted() {
@@ -71,42 +122,49 @@ struct ReadingSessionTests {
         #expect(ReadingSession.units(in: text, range: 0..<0, isJapanese: false) == 0)
         #expect(ReadingSession.units(in: text, range: 0..<9_999, isJapanese: false) == 0, "a range past the text counts nothing")
     }
+}
 
-    @Test func movingOnToTheNextPagesMeansTheLastWereRead() {
-        let length = Self.text.utf16.count
+/// Page turns in the real reader. They are told by the spread's number, not by where its
+/// text starts: a page that begins a paragraph skips the blank line before it, so one
+/// page need not end where the next begins.
+@MainActor
+struct ReadingTurnTests {
+    @Test func aTurnIntoTheLastPageIsReadAndFinishesTheBookAndAJumpThereIsNot() async throws {
+        let name = "BooksTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        defer { defaults.removePersistentDomain(forName: name) }
+        let library = LibraryStore(
+            catalog: StubCatalog(), sync: LocalKeyValueSync(), defaults: defaults,
+            directory: URL.temporaryDirectory.appending(path: name))
+        let entry = StubCatalog().entries[0]
+        try await library.add(entry)
+        let model = ReaderModel(bookID: entry.id, library: library)
+        model.setLayout(style: PageStyle(fontSize: 18), pageSize: CGSize(width: 340, height: 620), pagesPerSpread: 1)
+        await model.load()
+        try #require(model.pages.count > 3)
+
+        // To the page before the last, by a jump; then on to the last by turning.
+        let last = model.spreadCount - 1
         var session = ReadingSession()
-        session.begin(at: at(0), showing: 0..<400)
-        let words = ReadingSession.units(in: Self.text, range: 0..<400, isJapanese: false)
-        #expect(words > 50)
+        session.begin(at: at(0), spread: 0)
+        model.spread = last - 1
+        #expect(session.moved(to: model.spread, at: at(5)) == ReadingSession.Sample(seconds: 5))
+        let read = try #require(model.rangeOnScreen)
+        model.turn(by: 1)
+        #expect(model.spread == last)
+        let result = session.turnedPage(
+            to: model.spread, pagesRead: 1, units: ReadingSession.units(in: model.text, range: read, isJapanese: false),
+            isLastSpread: model.spread == model.spreadCount - 1, isReadAloud: false, at: at(65))
+        #expect(result.sample.pages == 1)
+        #expect(result.sample.timedUnits > 20)
+        #expect(result.sample.timedSeconds == 60)
+        #expect(result.finishedBook)
 
-        var result = session.showed(400..<800, in: Self.text, pagesPerSpread: 1, isJapanese: false, isTimed: true, at: at(40))
-        #expect(result.sample == ReadingSession.Sample(seconds: 40, pages: 1, timedUnits: words, timedSeconds: 40))
-        #expect(!result.finishedBook)
-
-        // Back a page: time, no page.
-        result = session.showed(0..<400, in: Self.text, pagesPerSpread: 1, isJapanese: false, isTimed: true, at: at(50))
-        #expect(result.sample == ReadingSession.Sample(seconds: 10))
-        // A jump ahead: the pages between were not read.
-        result = session.showed(800..<1_200, in: Self.text, pagesPerSpread: 1, isJapanese: false, isTimed: true, at: at(70))
-        #expect(result.sample.pages == 0)
-        // A change of page size shows the same place in other pages.
-        result = session.showed(780..<1_000, in: Self.text, pagesPerSpread: 2, isJapanese: false, isTimed: true, at: at(90))
-        #expect(result.sample.pages == 0)
-        // Two pages at a time.
-        result = session.showed(1_000..<length, in: Self.text, pagesPerSpread: 2, isJapanese: false, isTimed: true, at: at(120))
-        #expect(result.sample.pages == 2)
-        #expect(result.finishedBook, "the last pages were reached by reading up to them")
-    }
-
-    @Test func jumpingToTheLastPageDoesNotFinishTheBook() {
-        let length = Self.text.utf16.count
-        var session = ReadingSession()
-        session.begin(at: at(0), showing: 0..<400)
-        let result = session.showed((length - 300)..<length, in: Self.text, pagesPerSpread: 1, isJapanese: false, isTimed: true, at: at(60))
-        #expect(!result.finishedBook)
-        // Nor does a page reached while paused count.
-        _ = session.pause(at: at(70))
-        #expect(session.showed(nil, in: Self.text, pagesPerSpread: 1, isJapanese: false, isTimed: true, at: at(80)).sample.isEmpty)
+        // A bookmark jump to that same last page reads nothing and finishes nothing.
+        var jumping = ReadingSession()
+        jumping.begin(at: at(0), spread: last - 1)
+        #expect(jumping.moved(to: last, at: at(60)) == ReadingSession.Sample(seconds: 60))
     }
 }
 
@@ -157,6 +215,28 @@ struct ReadingStatsStoreTests {
         #expect(ReadingSnapshot.name(of: lateEvening, calendar: calendar) == "2027-01-03")
     }
 
+    /// One page read from 23:58 to 00:01: two minutes belong to the day it began on.
+    @Test func readingAcrossMidnightCountsForBothDays() {
+        let shared = makeDefaults("-shared")
+        let stats = ReadingStatsStore(defaults: makeDefaults(), shared: shared, calendar: calendar)
+        let turn = calendar.date(from: DateComponents(year: 2027, month: 1, day: 4, hour: 0, minute: 1))!
+        stats.record(.init(seconds: 180, pages: 1, timedUnits: 300, timedSeconds: 180), at: turn)
+        #expect(stats.day(noon(3)) == .init(seconds: 120))
+        #expect(stats.day(noon(4)) == .init(seconds: 60, pages: 1, words: 300, wordSeconds: 180), "the page is credited once, when it was turned")
+        #expect(stats.totalSeconds == 180)
+        #expect(stats.streak(today: noon(4)) == 2)
+        let snapshot = ReadingSnapshot.saved(in: shared)
+        #expect(snapshot.days.map(\.day) == ["2027-01-03", "2027-01-04"])
+        #expect(snapshot.days.map(\.seconds) == [120, 60])
+
+        // Ending exactly at midnight is all the day before; a long stretch can span three days.
+        let midnight = calendar.startOfDay(for: noon(8))
+        stats.record(.init(seconds: 90), at: midnight)
+        #expect(stats.day(noon(7)).seconds == 90)
+        #expect(stats.day(noon(8)).seconds == 0)
+        #expect(stats.days["2027-01-08"] == nil, "no empty day is made")
+    }
+
     @Test func speedWaitsForAMinuteOfTimedReadingAndKeepsJapaneseApart() {
         let stats = ReadingStatsStore(defaults: makeDefaults(), calendar: calendar)
         stats.record(.init(seconds: 30, pages: 1, timedUnits: 100, timedSeconds: 30), at: noon(1))
@@ -169,6 +249,21 @@ struct ReadingStatsStoreTests {
         #expect(stats.charactersPerMinute == 450)
         #expect(stats.day(noon(1)).pages == 4)
         #expect(ReadingStatsStore.speed(units: 0, seconds: 600) == nil)
+        #expect(stats.snapshot.wordsPerMinute == 240)
+        #expect(stats.snapshot.charactersPerMinute == 450)
+        #expect(stats.snapshot.speeds == ["240 words a minute", "450 characters a minute"])
+    }
+
+    @Test func aJapaneseReadersSpeedReachesTheWidget() throws {
+        let shared = makeDefaults("-shared")
+        let stats = ReadingStatsStore(defaults: makeDefaults(), shared: shared, calendar: calendar)
+        stats.record(.init(seconds: 120, pages: 2, timedUnits: 900, timedSeconds: 120), isJapanese: true, at: noon(1))
+        let snapshot = ReadingSnapshot.saved(in: shared)
+        #expect(snapshot.wordsPerMinute == nil)
+        #expect(snapshot.charactersPerMinute == 450)
+        #expect(snapshot.speeds == ["450 characters a minute"])
+        #expect(try JSONDecoder().decode(ReadingSnapshot.self, from: try #require(snapshot.encoded())) == snapshot)
+        #expect(ReadingSnapshot().speeds.isEmpty)
     }
 
     @Test func aBookIsFinishedOnce() {

@@ -7,7 +7,8 @@ import Foundation
 /// than a page takes to read is taken for a reader who walked away, and only the limit
 /// is counted. It is a value with no clock of its own, so every event is given its time.
 struct ReadingSession: Equatable {
-    /// What one event adds to the day's figures.
+    /// What one event adds to the reading figures. The seconds are the ones just before
+    /// the event, which is how the store knows which day, or days, they fall on.
     struct Sample: Equatable {
         /// Seconds spent reading.
         var seconds: Double = 0
@@ -26,77 +27,109 @@ struct ReadingSession: Equatable {
     /// A page turned sooner than this was flicked past, not read.
     static let minimumPageTime: TimeInterval = 3
 
-    /// When the page on screen was shown, while the reader is reading. `nil` while paused.
-    private(set) var pageShownAt: Date?
-    /// The text on screen when it was last looked at, as a range in the book.
-    private(set) var screen: Range<Int>?
+    /// When the reader last began looking at the page on screen. `nil` while paused.
+    private(set) var lookingSince: Date?
+    /// The spread on screen, by its index in the book as it is laid out now.
+    private(set) var spread: Int?
+    /// Seconds spent on the spread on screen before the reader last looked away from it:
+    /// a page read in two sittings is timed over both.
+    private(set) var earlierOnPage: Double = 0
+    /// False once the time on this page can say nothing of the reader's speed: it was read
+    /// aloud for a while, or left open past the idle limit.
+    private(set) var pageIsTimed = true
 
-    var isRunning: Bool { pageShownAt != nil }
+    var isRunning: Bool { lookingSince != nil }
 
-    /// The reader is looking at a page: the reader opened, or came back to it.
-    mutating func begin(at date: Date, showing screen: Range<Int>? = nil) {
-        if pageShownAt == nil { pageShownAt = date }
-        self.screen = screen
-    }
-
-    /// The pages on screen changed, to another stretch of the book. Moving on to the pages
-    /// that follow the ones that were showing means those were read; going back, jumping
-    /// elsewhere and a change of page size mean nothing was.
+    /// The reader is looking at the pages: the reader opened, or came back to it.
     /// - Parameters:
-    ///   - pagesPerSpread: How many pages show at once.
-    ///   - isTimed: False when the pace is not the reader's own, as when reading aloud.
-    /// - Returns: What to add to the day's figures, and whether the book's last page was
-    ///   reached by reading up to it.
-    mutating func showed(
-        _ new: Range<Int>?, in text: String, pagesPerSpread: Int, isJapanese: Bool, isTimed: Bool, at date: Date
-    ) -> (sample: Sample, finishedBook: Bool) {
-        let previous = screen
-        screen = new
-        guard isRunning else { return (Sample(), false) }
-        var pages = 0
-        var units = 0
-        if let previous, let new, new.lowerBound == previous.upperBound, !previous.isEmpty {
-            pages = max(pagesPerSpread, 1)
-            units = Self.units(in: text, range: previous, isJapanese: isJapanese)
+    ///   - spread: The spread on screen. Coming back to the spread that was showing carries
+    ///     on timing its page; any other starts a new page.
+    ///   - isReadAloud: True while the book is being read aloud, whose pace is not the reader's.
+    mutating func begin(at date: Date, spread: Int? = nil, isReadAloud: Bool = false) {
+        guard lookingSince == nil else { return }
+        lookingSince = date
+        if spread != self.spread {
+            startPage(spread)
         }
-        let sample = turned(pagesRead: pages, units: units, isTimed: isTimed, at: date)
-        let atEnd = new.map { $0.upperBound >= text.utf16.count } ?? false
-        return (sample, sample.pages > 0 && atEnd)
+        if isReadAloud { pageIsTimed = false }
     }
 
     /// The reader stopped looking: the reader closed, another screen covered it, or the app
-    /// left the foreground. The time on the page so far is counted.
+    /// left the foreground. The time since they last began is counted, and kept towards
+    /// the page's own time in case they come back to it.
     mutating func pause(at date: Date) -> Sample {
-        guard let shown = pageShownAt else { return Sample() }
-        pageShownAt = nil
-        return Sample(seconds: Self.counted(from: shown, to: date))
+        Sample(seconds: endLook(at: date))
     }
 
-    /// The pages on screen changed.
+    /// Reading aloud started on the page on screen, so its time says nothing of the
+    /// reader's speed, even if the voice is stopped before the page is turned.
+    mutating func readAloudStarted() {
+        pageIsTimed = false
+    }
+
+    /// The reader turned to the spread that follows, by hand or carried there by reading
+    /// aloud: the pages that were showing have been read.
     /// - Parameters:
-    ///   - pagesRead: How many pages were read to the end and turned: the pages of the
-    ///     spread before, when the reader moved on to the one that follows it. Zero for
-    ///     going back, jumping elsewhere, or a change of layout.
+    ///   - spread: The spread now on screen.
+    ///   - pagesRead: How many pages the spread before held.
     ///   - units: The words on those pages, or characters in Japanese.
-    ///   - isTimed: False when the pace was not the reader's own, as when the page was
-    ///     turned by reading aloud. The time and pages count; the speed does not.
-    mutating func turned(pagesRead: Int, units: Int, isTimed: Bool, at date: Date) -> Sample {
-        guard let shown = pageShownAt else { return Sample() }
-        pageShownAt = date
-        let elapsed = date.timeIntervalSince(shown)
-        var sample = Sample(seconds: Self.counted(from: shown, to: date))
-        guard pagesRead > 0, elapsed >= Self.minimumPageTime else { return sample }
-        sample.pages = pagesRead
-        // A page the reader may have walked away from says nothing of their speed.
-        if isTimed, elapsed <= Self.idleLimit, units > 0 {
-            sample.timedUnits = units
-            sample.timedSeconds = elapsed
+    ///   - isLastSpread: True when the spread now on screen is the book's last.
+    ///   - isReadAloud: True while the book is being read aloud.
+    /// - Returns: What to add to the figures, and whether the book's last pages were
+    ///   reached by reading up to them.
+    mutating func turnedPage(
+        to spread: Int, pagesRead: Int, units: Int, isLastSpread: Bool, isReadAloud: Bool, at date: Date
+    ) -> (sample: Sample, finishedBook: Bool) {
+        guard isRunning else {
+            startPage(spread)
+            return (Sample(), false)
         }
+        var sample = Sample(seconds: endLook(at: date))
+        let onPage = earlierOnPage
+        let wasTimed = pageIsTimed && !isReadAloud
+        lookingSince = date
+        startPage(spread)
+        if isReadAloud { pageIsTimed = false }
+        guard pagesRead > 0, onPage >= Self.minimumPageTime else { return (sample, false) }
+        sample.pages = pagesRead
+        if wasTimed, units > 0 {
+            sample.timedUnits = units
+            sample.timedSeconds = onPage
+        }
+        return (sample, isLastSpread)
+    }
+
+    /// The pages on screen changed some other way: the reader went back, jumped to a
+    /// bookmark or a word, or the pages were laid out again. The time counts; no page was read.
+    mutating func moved(to spread: Int?, isReadAloud: Bool = false, at date: Date) -> Sample {
+        guard isRunning else {
+            startPage(spread)
+            return Sample()
+        }
+        let sample = Sample(seconds: endLook(at: date))
+        lookingSince = date
+        startPage(spread)
+        if isReadAloud { pageIsTimed = false }
         return sample
     }
 
-    private static func counted(from start: Date, to end: Date) -> Double {
-        min(max(end.timeIntervalSince(start), 0), idleLimit)
+    private mutating func startPage(_ spread: Int?) {
+        self.spread = spread
+        earlierOnPage = 0
+        pageIsTimed = true
+    }
+
+    /// Ends the look that began at `lookingSince`, adds it to the page's time and returns
+    /// the seconds to count. A look past the idle limit counts the limit, and leaves the
+    /// page untimed.
+    private mutating func endLook(at date: Date) -> Double {
+        guard let since = lookingSince else { return 0 }
+        lookingSince = nil
+        let elapsed = max(date.timeIntervalSince(since), 0)
+        if elapsed > Self.idleLimit { pageIsTimed = false }
+        let counted = min(elapsed, Self.idleLimit)
+        earlierOnPage += counted
+        return counted
     }
 
     /// The words in a stretch of a book, or in Japanese its characters, leaving out spaces

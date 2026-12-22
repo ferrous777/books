@@ -17,6 +17,14 @@ struct ReadingSnapshot: Codable, Equatable, Sendable {
     var booksFinished = 0
     /// Words a minute, over all the reading that was timed. `nil` until there is enough.
     var wordsPerMinute: Int?
+    /// Characters a minute, for reading in Japanese, which is counted so.
+    var charactersPerMinute: Int?
+
+    /// The reader's speed in words, in characters, or both, each with its unit. Empty until
+    /// there is enough reading to tell.
+    var speeds: [String] {
+        [wordsPerMinute.map { "\($0) words a minute" }, charactersPerMinute.map { "\($0) characters a minute" }].compactMap { $0 }
+    }
 
     /// The app group the app and its widget share.
     static let appGroup = "group.com.psion.books"
