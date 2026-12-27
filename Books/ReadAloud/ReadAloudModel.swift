@@ -10,6 +10,11 @@ import SpeechKitPlayback
 final class ReadAloudModel {
     /// True from `start` until `stop` or the end of the book, whether playing or paused.
     private(set) var isActive = false
+    /// A new value for each reading started, so whoever started one can tell it from a later one.
+    private(set) var readingID: UUID?
+    /// True when the last reading ended because the reader screen reading it closed, as when
+    /// the reader goes from one book to another: the screen now showing carries on with its book.
+    private(set) var endedByLeaving = false
     /// The word being spoken, as a UTF-16 range in the book. `nil` between words. System and
     /// neural voices both report their words; a Japanese neural voice's are estimated.
     private(set) var wordRange: Range<Int>?
@@ -118,12 +123,17 @@ final class ReadAloudModel {
     private static let failuresBeforeStopping = 3
     init(
         speaker: Speaker, session: PlaybackSession,
-        voiceModelState: @escaping @MainActor () -> KokoroModel.State = { KokoroModel.shared.state }
+        voiceModelState: @escaping @MainActor () -> KokoroModel.State = { KokoroModel.shared.state },
+        neuralVoicesCanRun: Bool = VoiceModelStatus.neuralVoicesCanRun
     ) {
         self.speaker = speaker
         self.session = session
         self.voiceModelState = voiceModelState
+        self.neuralVoicesCanRun = neuralVoicesCanRun
     }
+
+    /// False in the Simulator, where a system voice reads in place of a neural one.
+    @ObservationIgnored private let neuralVoicesCanRun: Bool
 
     /// Starts reading from a place in the book. A reading already under way stops first
     /// and reports its place to whoever started it, not to these callbacks.
@@ -156,6 +166,8 @@ final class ReadAloudModel {
         }
 
         isActive = true
+        endedByLeaving = false
+        readingID = UUID()
         session.onPlayWhenIdle = nil
         session.onNext = { [weak self] in self?.skipParagraph() }
         session.onPrevious = { [weak self] in self?.restartParagraph() }
@@ -182,16 +194,32 @@ final class ReadAloudModel {
     func toggle() {
         guard isActive else { return }
         if speaker.isPaused {
-            speaker.resume()
+            resume()
         } else {
-            speaker.pause()
+            pause()
         }
     }
 
+    /// Holds the voice where it is, keeping the place, until `resume()`.
+    func pause() {
+        guard isActive, !speaker.isPaused else { return }
+        speaker.pause()
+    }
+
+    /// Carries on from where `pause()` held the voice.
+    func resume() {
+        guard isActive, speaker.isPaused else { return }
+        speaker.resume()
+    }
+
     /// Stops reading and reports the place reached.
-    func stop() {
+    /// - Parameter leaving: True when the screen reading it is closing, rather than the reader
+    ///   or a problem stopping it.
+    func stop(leaving: Bool = false) {
         guard isActive else { return }
+        endedByLeaving = leaving
         isActive = false
+        readingID = nil
         listener?.cancel()
         listener = nil
         queued = [:]
@@ -234,7 +262,9 @@ final class ReadAloudModel {
             let sentence = (text as NSString).substring(with: NSRange(location: range.lowerBound, length: range.count))
             let start = max((offset ?? range.lowerBound) - range.lowerBound, 0)
             offset = nil
-            if let id = speaker.enqueue(sentence, language: language, startingAt: start) {
+            let voice = VoiceModelStatus.systemVoiceWhereNeuralCannotRun(
+                for: language, speaker: speaker, neuralVoicesCanRun: neuralVoicesCanRun)
+            if let id = speaker.enqueue(sentence, language: language, voice: voice, startingAt: start) {
                 queued[id] = (range, range.lowerBound + start, voiceID(ofRequest: id))
             }
         }

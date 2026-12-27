@@ -3,8 +3,9 @@
 <plist version="1.0">
 <dict>
 	<!-- Books tracks nobody and collects nothing: it downloads public-domain books and their
-	     catalogue, syncs your library and reading positions through your own iCloud, and
-	     keeps study lessons and notes on the device. NSPrivacyTrackingDomains is left out on purpose: with tracking
+	     catalogue, and syncs your library, the text of your own files, marks, settings,
+	     statistics, training and study lessons through your own iCloud, which the developer
+	     cannot read. NSPrivacyTrackingDomains is left out on purpose: with tracking
 	     false, an empty list can be rejected by App Store Connect (ITMS-91064). -->
 	<key>NSPrivacyTracking</key>
 	<false/>

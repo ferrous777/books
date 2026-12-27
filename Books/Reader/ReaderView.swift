@@ -16,12 +16,19 @@ struct ReaderView: View {
     @AppStorage("reader.fontSize") private var fontSize = 19.0
     @AppStorage("reader.furigana") private var showsFurigana = true
     @AppStorage("reader.vertical") private var prefersVertical = false
+    /// Whether the reader last chose to have books read aloud. Opening a book carries on reading it.
+    @AppStorage("reader.readAloud") private var prefersReadingAloud = false
+    /// The reading this screen started. Reopening a book can make a new screen for it before
+    /// the old one is gone; the old one must not stop the new one's reading as it goes.
+    @State private var startedReading: UUID?
     @State private var model: ReaderModel
     @State private var turnsForward = true
     @State private var isFocusing = false
     @State private var isStudying = false
     @State private var isChoosingVoice = false
     @State private var lookedUp: LookedUpWord?
+    /// Whether looking a word up paused the voice, so closing the definition carries on.
+    @State private var resumesAfterLookUp = false
     @State private var isLongPressing = false
     @State private var isShowingMarks = false
     /// Times the reading done here, for the reading statistics.
@@ -48,13 +55,24 @@ struct ReaderView: View {
         .navigationTitle(book.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        .task { await model.load() }
+        .task {
+            await loadAndResume()
+        }
         // The text of a book that could not be opened has arrived, as when the file of a book
         // synced from another device is opened here: open it without being asked.
         .onChange(of: library.textRevisions[book.id]) { _, _ in
-            if model.state == .failed { Task { await model.load() } }
+            if model.state == .failed { Task { await loadAndResume() } }
         }
-        .onDisappear { if isReadingAloud { readAloud.stop() } }
+        .onDisappear {
+            // Off screen first, so this screen doesn't take the reading up again below.
+            isOnScreen = false
+            if isReadingAloud, readAloud.readingID == startedReading { readAloud.stop(leaving: true) }
+        }
+        // Going from one book to another, this screen can open while the last one is still
+        // reading. When that one closes and stops, this one carries on with its own book.
+        .onChange(of: readAloud.isActive) { _, active in
+            if !active, readAloud.endedByLeaving { resumeReadingAloud() }
+        }
         .onAppear { isOnScreen = true }
         // Counted here as well as below: a reader that is closed is gone before it can be
         // told that it is no longer being read.
@@ -96,11 +114,14 @@ struct ReaderView: View {
         } message: { problem in
             Text("The voice's model (\(VoiceModelStatus.downloadSize)) could not be downloaded. \(problem)")
         }
-        .sheet(item: $lookedUp) { word in
+        .sheet(item: $lookedUp, onDismiss: resumeAfterLookUp) { word in
             // The dictionary's own Done button closes it through UIKit, so clear the word
             // here too, or the same word could not be looked up again.
             DefinitionView(term: word.term)
-                .onDisappear { lookedUp = nil }
+                .onDisappear {
+                    lookedUp = nil
+                    resumeAfterLookUp()
+                }
         }
         .fullScreenCover(isPresented: $isFocusing) {
             FocusView(title: book.title, text: model.text, startOffset: model.startOffset, language: model.language) { offset in
@@ -244,14 +265,26 @@ struct ReaderView: View {
 
     /// Opens the word under a point in the system dictionary, and puts the cursor on it.
     /// While reading aloud the cursor stays with the voice: looking a word up doesn't move it.
+    /// The voice pauses while the definition is open and carries on when it closes.
     /// A press with nothing to look up, such as on a dash, changes nothing.
     private func lookUp(at location: CGPoint, _ layout: SpreadLayout) {
         guard let hit = pagePoint(at: location, layout),
               let target = model.lookUp(at: hit.point, onPage: hit.page) else { return }
         if !isReadingAloud {
             model.moveCursor(to: target.range.lowerBound)
+        } else if readAloud.isPlaying {
+            readAloud.pause()
+            resumesAfterLookUp = true
         }
         lookedUp = LookedUpWord(term: target.term)
+    }
+
+    /// Carries on reading aloud if looking a word up paused it. Reading the reader paused
+    /// themselves stays paused.
+    private func resumeAfterLookUp() {
+        guard resumesAfterLookUp else { return }
+        resumesAfterLookUp = false
+        readAloud.resume()
     }
 
     /// Puts the cursor on a word. Reading aloud carries on from it; focus mode and study mode open at it.
@@ -326,6 +359,7 @@ struct ReaderView: View {
             Button(isReadingAloud ? "Stop reading aloud" : "Read aloud",
                    systemImage: isReadingAloud ? "speaker.slash" : "speaker.wave.2") {
                 toggleReadAloud()
+                prefersReadingAloud = isReadingAloud
             }
             .keyboardShortcut("r", modifiers: .command)
             .disabled(model.state != .ready)
@@ -490,6 +524,19 @@ struct ReaderView: View {
                 if jumped { follow() } else { notingPageTurn(follow) }
             },
             onStop: { [model] offset in model.moveCursor(to: offset) })
+        startedReading = readAloud.readingID
+    }
+
+    private func loadAndResume() async {
+        await model.load()
+        resumeReadingAloud()
+    }
+
+    /// Starts reading aloud on opening the book if the reader left reading aloud on. A voice
+    /// already reading, as in another window, is left alone.
+    private func resumeReadingAloud() {
+        guard prefersReadingAloud, isOnScreen, model.state == .ready, !readAloud.isActive else { return }
+        toggleReadAloud()
     }
 
     private var voiceSheet: some View {
