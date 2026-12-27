@@ -837,6 +837,40 @@ struct LongSentenceTests {
         model.stop()
     }
 
+    /// A sentence that ends while the speed is being chosen does not hide the new speed.
+    @Test func aNewSpeedAppliesThoughSentencesEndWhileItIsChosen() async {
+        let model = readAloudModel(
+            engine: engine, system: system, neural: true, voiceModel: .ready, systemVoices: [FixedVoices.samantha])
+        let text = Array(repeating: Self.dorian, count: 20).joined(separator: "\n\n")
+        model.start(bookID: "dorian", text: text, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        model.speaker.preferences.speechRate = 0.9
+        engine.finish()
+        await settle()
+        #expect(model.speaker.current?.rate == 0.5 && model.speaker.pending.allSatisfy { $0.rate == 0.5 })
+        let place = model.offset
+        model.speedSettled()
+        #expect(model.offset == place)
+        #expect(model.speaker.current?.rate == 0.9 && model.speaker.pending.allSatisfy { $0.rate == 0.9 })
+        model.stop()
+    }
+
+    @Test func skippingAParagraphKeepsWhatIsQueuedAfterIt() async {
+        let model = readAloudModel(
+            engine: engine, system: system, neural: true, voiceModel: .ready, systemVoices: [FixedVoices.samantha])
+        let text = Array(repeating: Self.dorian, count: 20).joined(separator: "\n\n")
+        model.start(bookID: "dorian", text: text, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        let next = ReadAloudModel.paragraphs(in: text)[1].lowerBound
+        let queued = Set(model.speaker.pending.map(\.id))
+        model.session.onNext?()
+        await settle()
+        #expect(model.offset == next && model.isPlaying)
+        #expect(model.speaker.current.map { queued.contains($0.id) } == true, "not queued afresh")
+        #expect(model.sentenceRange?.lowerBound == next)
+        model.stop()
+    }
+
     /// Nothing but the chosen voice speaks, with the device locked too. A neural voice makes
     /// its audio there, so like a system voice it needs only the next few sentences queued,
     /// each made ahead.

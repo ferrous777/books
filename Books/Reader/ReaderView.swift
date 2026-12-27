@@ -56,13 +56,12 @@ struct ReaderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .task {
-            await model.load()
-            resumeReadingAloud()
+            await loadAndResume()
         }
         // The text of a book that could not be opened has arrived, as when the file of a book
         // synced from another device is opened here: open it without being asked.
         .onChange(of: library.textRevisions[book.id]) { _, _ in
-            if model.state == .failed { Task { await model.load() } }
+            if model.state == .failed { Task { await loadAndResume() } }
         }
         .onDisappear {
             // Off screen first, so this screen doesn't take the reading up again below.
@@ -526,6 +525,11 @@ struct ReaderView: View {
             },
             onStop: { [model] offset in model.moveCursor(to: offset) })
         startedReading = readAloud.readingID
+    }
+
+    private func loadAndResume() async {
+        await model.load()
+        resumeReadingAloud()
     }
 
     /// Starts reading aloud on opening the book if the reader left reading aloud on. A voice

@@ -239,7 +239,7 @@
 			mainGroup = 8E417D1129B51A5300B2B3E1;
 			packageReferences = (
 				B00C5A0000000000000000A1 /* XCRemoteSwiftPackageReference "SwiftUIKit" */,
-				B00C5A0000000000000000B1 /* XCLocalSwiftPackageReference "../../../../SpeechKit/.worktrees/kokoro-coreml" */,
+				B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */,
 				B00C5A0000000000000000C1 /* XCRemoteSwiftPackageReference "AIKit" */,
 				B00C5A0000000000000000D1 /* XCRemoteSwiftPackageReference "LanguageKit" */,
 			);
@@ -630,13 +630,6 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		B00C5A0000000000000000B1 /* XCLocalSwiftPackageReference "../../../../SpeechKit/.worktrees/kokoro-coreml" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = "../../../../SpeechKit/.worktrees/kokoro-coreml";
-		};
-/* End XCLocalSwiftPackageReference section */
-
 /* Begin XCRemoteSwiftPackageReference section */
 		B00C5A0000000000000000A1 /* XCRemoteSwiftPackageReference "SwiftUIKit" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -644,6 +637,14 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 1.2.0;
+			};
+		};
+		B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ferrous777/SpeechKit.git";
+			requirement = {
+				kind = revision;
+				revision = 6772ba6f38f49f24842624130b96356b2a7a597e;
 			};
 		};
 		B00C5A0000000000000000C1 /* XCRemoteSwiftPackageReference "AIKit" */ = {
@@ -672,17 +673,17 @@
 		};
 		B00C5A0000000000000000B2 /* SpeechKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B00C5A0000000000000000B1 /* XCLocalSwiftPackageReference "../../../../SpeechKit/.worktrees/kokoro-coreml" */;
+			package = B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */;
 			productName = SpeechKit;
 		};
 		B00C5A0000000000000000B3 /* SpeechKitPlayback */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B00C5A0000000000000000B1 /* XCLocalSwiftPackageReference "../../../../SpeechKit/.worktrees/kokoro-coreml" */;
+			package = B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */;
 			productName = SpeechKitPlayback;
 		};
 		B00C5A0000000000000000B4 /* SpeechKitUI */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B00C5A0000000000000000B1 /* XCLocalSwiftPackageReference "../../../../SpeechKit/.worktrees/kokoro-coreml" */;
+			package = B00C5A0000000000000000B1 /* XCRemoteSwiftPackageReference "SpeechKit" */;
 			productName = SpeechKitUI;
 		};
 		B00C5A0000000000000000C4 /* AIKit */ = {

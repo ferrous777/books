@@ -20,6 +20,14 @@
       }
     },
     {
+      "identity" : "speechkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ferrous777/SpeechKit.git",
+      "state" : {
+        "revision" : "6772ba6f38f49f24842624130b96356b2a7a597e"
+      }
+    },
+    {
       "identity" : "swiftuikit",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ferrous777/SwiftUIKit.git",

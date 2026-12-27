@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SpeechKit
 import SpeechKitPlayback
+import UIKit
 
 /// Reads a book aloud from the reader's place, a sentence at a time, and reports the
 /// sentence and word being spoken so the page can highlight them and turn itself.
@@ -69,7 +70,7 @@ final class ReadAloudModel {
     /// Called once when reading stops, with the place to save.
     @ObservationIgnored private var onStop: (@MainActor (Int) -> Void)?
 
-    @ObservationIgnored private let session: PlaybackSession
+    @ObservationIgnored let session: PlaybackSession
     @ObservationIgnored private var text = ""
     @ObservationIgnored private var language = "en"
     @ObservationIgnored private var isJapanese = false
@@ -245,6 +246,7 @@ final class ReadAloudModel {
         guard let index = paragraphs.firstIndex(where: { $0.upperBound > offset }) else { return }
         waitingSentences = Self.pieces(in: text, range: paragraphs[index], limit: pieceLimit, language: language).filter { $0.upperBound > offset }
         nextParagraph = index + 1
+        queuedRate = speaker.preferences.speechRate
         sentenceRange = waitingSentences.first
         fillQueue(from: offset)
     }
@@ -253,7 +255,6 @@ final class ReadAloudModel {
     /// - Parameter offset: Where in its sentence the first one starts, when part-way in.
     private func fillQueue(from offset: Int? = nil) {
         var offset = offset
-        queuedRate = speaker.preferences.speechRate
         while isActive, queued.count < 1 + Self.lookahead {
             if waitingSentences.isEmpty {
                 guard nextParagraph < paragraphs.count else { return }
@@ -267,13 +268,14 @@ final class ReadAloudModel {
             offset = nil
             // No voice is given, so the one saved for the language reads: a neural voice is
             // never swapped for another, even while its audio is still being made.
-            if let id = speaker.enqueue(sentence, language: language, startingAt: start) {
+            if let id = speaker.enqueue(sentence, language: language, startingAt: start, rate: queuedRate) {
                 queued[id] = (range, range.lowerBound + start, voiceID(ofRequest: id))
             }
         }
     }
 
-    /// The speed the queue was last filled at.
+    /// The speed everything queued is read at. A new speed waits for a new queue, so the two
+    /// never mix.
     @ObservationIgnored private var queuedRate: Float = 0.5
 
     /// The voice the speaker settled on for a request when it was queued.
@@ -356,6 +358,17 @@ final class ReadAloudModel {
     private func skipParagraph() {
         guard isActive else { return }
         if let next = paragraphs.first(where: { $0.lowerBound > offset }) {
+            // Where it is queued already, what is before it is passed over and the rest kept,
+            // so a neural voice does not make it again.
+            if let target = queued.first(where: { $0.value.from == next.lowerBound })?.key {
+                queued = queued.filter { $0.value.from >= next.lowerBound }
+                wordRange = nil
+                sentenceRange = queued[target]?.range
+                while let current = speaker.current, current.id != target { speaker.skip() }
+                move(to: next.lowerBound, jumped: true)
+                fillQueue()
+                return
+            }
             seek(to: next.lowerBound)
         } else {
             offset = text.utf16.count

@@ -5,7 +5,8 @@ import os
 /// Syncs through the private CloudKit database of the Apple Account signed in on the
 /// device: books' text from the reader's own files, reading statistics, training
 /// sessions and lessons. No sign-in of its own; without an iCloud account it does nothing,
-/// and everything stays on the device.
+/// and everything stays on the device. Nor does it under an account that is not the library's
+/// own (`LibraryOwner`).
 ///
 /// Everything is an `Item` record in one zone, named `kind.key`, with a `modified` date, a
 /// `data` field and a `file_<name>` asset for each file. Field names may only have letters,
@@ -18,17 +19,22 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
     private let zoneID = CKRecordZone.ID(zoneName: "Books")
     private let logger = Logger(subsystem: "com.psion.books", category: "CloudKitSync")
 
-    private let container: CKContainer
+    private let owner: LibraryOwner
     private let folder: URL
+    /// Running only while the library's own account is signed in.
     private var engine: CKSyncEngine?
+    /// Changes made while no engine is running, by record name: true for a removal.
+    private(set) var waiting: [String: Bool]
     private var participants: [String: any CloudParticipant] = [:]
     /// The server's fields of each record last seen, so a save changes that record rather
     /// than clashing with it.
     private var systemFields: [String: Data]
 
-    init(folder: URL = URL.applicationSupportDirectory.appending(path: "CloudSync")) {
-        container = CKContainer(identifier: Self.containerIdentifier)
+    init(owner: LibraryOwner, folder: URL = URL.applicationSupportDirectory.appending(path: "CloudSync")) {
+        self.owner = owner
         self.folder = folder
+        waiting = (try? Data(contentsOf: folder.appending(path: "waiting.plist")))
+            .flatMap { try? PropertyListDecoder().decode([String: Bool].self, from: $0) } ?? [:]
         systemFields = (try? Data(contentsOf: folder.appending(path: "systemFields.plist")))
             .flatMap { try? PropertyListDecoder().decode([String: Data].self, from: $0) } ?? [:]
     }
@@ -36,6 +42,55 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
     /// Starts syncing. Called once every store has registered, so nothing that arrives
     /// finds no one to take it.
     func start() {
+        owner.onChange { [weak self] in self?.followOwner() }
+        followOwner()
+    }
+
+    private func followOwner() {
+        if let account = owner.syncingAccount {
+            if engine == nil { startEngine(for: account) }
+        } else {
+            stopEngine()
+        }
+    }
+
+    /// Stops syncing. What was still to be sent waits for the engine that comes next.
+    private func stopEngine() {
+        guard let engine else { return }
+        self.engine = nil
+        for change in engine.state.pendingRecordZoneChanges {
+            switch change {
+            case .saveRecord(let id): waiting[id.recordName] = false
+            case .deleteRecord(let id): waiting[id.recordName] = true
+            @unknown default: break
+            }
+        }
+        saveWaiting()
+        // Not waited for: this may be running inside one of the engine's own events.
+        Task { await engine.cancelOperations() }
+    }
+
+    /// What is saved about the server is one account's. Handed to another, the library
+    /// starts afresh there.
+    private func forgetOtherAccounts(than account: String) {
+        let file = folder.appending(path: "account")
+        if let last = try? String(contentsOf: file, encoding: .utf8), last == account { return }
+        forgetServer()
+        waiting = [:]
+        saveWaiting()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? account.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    private func forgetServer() {
+        try? FileManager.default.removeItem(at: stateURL)
+        systemFields = [:]
+        saveSystemFields()
+    }
+
+    private func startEngine(for account: String) {
+        forgetOtherAccounts(than: account)
+        let container = CKContainer(identifier: Self.containerIdentifier)
         let saved = (try? Data(contentsOf: stateURL))
             .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
         let engine = CKSyncEngine(CKSyncEngine.Configuration(
@@ -46,6 +101,12 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
             engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
             queueEverything()
         }
+        engine.state.add(pendingRecordZoneChanges: waiting.map { name, isRemoval in
+            let id = CKRecord.ID(recordName: name, zoneID: zoneID)
+            return isRemoval ? .deleteRecord(id) : .saveRecord(id)
+        })
+        waiting = [:]
+        saveWaiting()
     }
 
     // MARK: - CloudSync
@@ -55,28 +116,47 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
     }
 
     func changed(kind: String, key: String) {
-        engine?.state.add(pendingRecordZoneChanges: [.saveRecord(recordID(kind: kind, key: key))])
+        queue(recordID(kind: kind, key: key), isRemoval: false)
     }
 
     func deleted(kind: String, key: String) {
-        engine?.state.add(pendingRecordZoneChanges: [.deleteRecord(recordID(kind: kind, key: key))])
+        queue(recordID(kind: kind, key: key), isRemoval: true)
+    }
+
+    private func queue(_ id: CKRecord.ID, isRemoval: Bool) {
+        if let engine {
+            engine.state.add(pendingRecordZoneChanges: [isRemoval ? .deleteRecord(id) : .saveRecord(id)])
+        } else {
+            waiting[id.recordName] = isRemoval
+            saveWaiting()
+        }
     }
 
     // MARK: - CKSyncEngineDelegate
 
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        // One that was stopped has nothing more to say about this library.
+        guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let update):
             save(update.stateSerialization)
         case .accountChange(let change):
             switch change.changeType {
-            case .signIn:
+            case .signIn(let user):
+                // The engine says so when it first starts, too.
+                guard user.recordName == owner.syncingAccount else {
+                    stopEngine()
+                    owner.accountMayHaveChanged()
+                    break
+                }
                 syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
                 queueEverything()
             case .signOut, .switchAccounts:
-                // What was saved belonged to the other account.
-                systemFields = [:]
-                saveSystemFields()
+                // The engine has dropped what it held. It starts afresh, with everything
+                // here, if the library's own account comes back.
+                stopEngine()
+                forgetServer()
+                owner.accountMayHaveChanged()
             @unknown default:
                 break
             }
@@ -117,6 +197,7 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
     func nextRecordZoneChangeBatch(
         _ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
+        guard syncEngine === engine else { return nil }
         let pending = syncEngine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { id in
             if let record = await self.record(for: id) { return record }
@@ -235,6 +316,12 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: stateURL, options: .atomic)
+    }
+
+    private func saveWaiting() {
+        guard let data = try? PropertyListEncoder().encode(waiting) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: folder.appending(path: "waiting.plist"), options: .atomic)
     }
 
     private func saveSystemFields() {

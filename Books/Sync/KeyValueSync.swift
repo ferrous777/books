@@ -23,7 +23,9 @@ final class CloudKeyValueSync: KeyValueSync {
     var onExternalChange: (@MainActor () -> Void)?
     var onQuotaExceeded: (@MainActor () -> Void)?
 
-    init() {
+    /// - Parameter onAccountChange: Called when another Apple Account's store takes this one's
+    ///   place, instead of `onExternalChange`.
+    init(onAccountChange: @escaping @MainActor () -> Void = {}) {
         // Registered before synchronizing, so no change or quota warning is missed.
         observer = NotificationCenter.default.addObserver(
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: store, queue: .main
@@ -33,6 +35,8 @@ final class CloudKeyValueSync: KeyValueSync {
                 guard let self else { return }
                 if reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
                     self.onQuotaExceeded?()
+                } else if reason == NSUbiquitousKeyValueStoreAccountChange {
+                    onAccountChange()
                 } else {
                     self.onExternalChange?()
                 }
