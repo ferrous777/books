@@ -2,6 +2,7 @@ import Foundation
 import SpeechKit
 import SpeechKitPlayback
 import Testing
+import UIKit
 @testable import Books
 
 /// A speech engine that makes no sound; the test decides when words and endings happen.
@@ -791,8 +792,8 @@ struct LongSentenceTests {
         #expect(model.voiceProblem(in: "dorian") == nil, "dropping the waiting request is not a failure")
     }
 
-    /// A change of voice while one is speaking waits its turn, as before.
-    @Test func choosingAnotherVoiceWhileOneSpeaksDoesNotInterrupt() async {
+    /// Minutes may be queued for the old voice, so the one chosen takes over at once.
+    @Test func choosingAnotherVoiceWhileOneSpeaksReadsWithItAtOnce() async {
         let model = readAloudModel(engine: engine, system: system, neural: true, systemVoices: [FixedVoices.samantha])
         model.start(bookID: "dorian", text: Self.dorian, at: 0, title: "Dorian Gray", author: "")
         await settle()
@@ -800,7 +801,46 @@ struct LongSentenceTests {
         model.speaker.preferences.setVoiceIdentifier(nil, for: "en")
         model.voiceChanged()
         await settle()
-        #expect(engine.spoken.count == asked)
+        #expect(engine.spoken.count == asked + 1)
+        #expect(engine.spoken.last?.voice?.isNeural == false)
+        model.voiceChanged()
+        await settle()
+        #expect(engine.spoken.count == asked + 1, "nothing changed")
+
+        // A new speed applies on closing the sheet, and a paused reading stays paused.
+        model.pause()
+        model.speaker.preferences.speechRate = 0.8
+        model.speedSettled()
+        await settle()
+        #expect(engine.spoken.last?.rate == 0.8)
+        #expect(!model.isPlaying && model.isActive)
+        model.stop()
+    }
+
+    /// With the phone locked nothing but the chosen voice speaks: minutes of it are queued.
+    @Test func theChosenNeuralVoiceIsQueuedMinutesAheadAndNeverReplaced() async {
+        let text = Array(repeating: Self.dorian, count: 60).joined(separator: "\n\n")
+        let model = readAloudModel(
+            engine: engine, system: system, neural: true, voiceModel: .ready, systemVoices: [FixedVoices.samantha])
+        model.start(bookID: "dorian", text: text, at: 0, title: "Dorian Gray", author: "")
+        await settle()
+        let queued = model.speaker.pending.reduce(0) { $0 + $1.text.utf16.count }
+        #expect(queued > ReadAloudModel.unitsAhead(isJapanese: false, rate: 0.5) * 9 / 10)
+
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        for _ in 0..<5 {
+            engine.finish()
+            await settle()
+        }
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        #expect(engine.spoken.allSatisfy { $0.voice?.isNeural == true })
+        #expect(model.speaker.pending.allSatisfy { $0.voice?.isNeural == true })
+        model.stop()
+
+        // A system voice reads in the background, so it needs no more than the next few.
+        model.speaker.preferences.setVoiceIdentifier(nil, for: "en")
+        model.start(bookID: "dorian", text: text, at: 0, title: "Dorian Gray", author: "")
+        #expect(model.speaker.pending.count == 2)
         model.stop()
     }
 

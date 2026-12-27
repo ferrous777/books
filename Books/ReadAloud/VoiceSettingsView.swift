@@ -3,7 +3,7 @@ import SpeechKitUI
 import SwiftUI
 import SwiftUIKit
 
-/// Voice and speed for reading aloud. Changes apply once the sentences already queued are read.
+/// Voice and speed for reading aloud. A new voice reads at once, a new speed on closing.
 ///
 /// A neural (Kokoro) voice needs a model that is downloaded once. Choosing one starts the
 /// download, and the sheet shows how far it has got, or why it failed and a way to try again.
@@ -25,15 +25,20 @@ struct VoiceSettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("voice.picker")
+                    if let missing = missingVoiceNote {
+                        Text(missing)
+                            .textStyle(.caption, color: .secondary)
+                            .accessibilityIdentifier("voice.missing")
+                    }
                     modelStatus
                 } footer: {
-                    Text("The Kokoro voices are neural voices that run on this device. They share one model (\(VoiceModelStatus.downloadSize)), downloaded the first time one is chosen.")
+                    Text("The Kokoro voices are neural voices that run on this device. They share one model (\(VoiceModelStatus.downloadSize)), downloaded the first time one is chosen. With the screen locked they read on for up to about \(Int(ReadAloudModel.secondsAhead / 60)) minutes, then wait until you open Books.")
                 }
                 Section("Speed") {
                     SpeechRateSlider(preferences: preferences)
                 }
                 Section {
-                    Text("Changes take effect within a few sentences. Download more voices in Settings, under Accessibility, Spoken Content.")
+                    Text("Download more voices in Settings, under Accessibility, Spoken Content.")
                         .textStyle(.caption, color: .secondary)
                 }
             }
@@ -57,6 +62,14 @@ struct VoiceSettingsView: View {
         Binding(
             get: { preferences.voiceIdentifier(for: language) },
             set: { preferences.setVoiceIdentifier($0, for: language) })
+    }
+
+    /// Says which voice reads when the chosen one has been removed from the device.
+    private var missingVoiceNote: String? {
+        guard let id = preferences.voiceIdentifier(for: language), catalog.voice(id: id) == nil else { return nil }
+        let best = catalog.bestInstalledVoice(for: language, neuralModelIsReady: model.isReady)
+        return "The voice you chose is no longer on this device. "
+            + (best.map { "\(VoicePicker.label(for: $0)) reads until you choose another." } ?? "Choose another.")
     }
 
     private var status: VoiceModelStatus {
