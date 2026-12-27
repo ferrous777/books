@@ -32,12 +32,21 @@ struct CreditsView: View {
                 }
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("JMdict and KANJIDIC2").textStyle(.bodyEmphasis)
+                        Text("Words and kanji").textStyle(.bodyEmphasis)
                         Text(Self.attribution(from: dictionary))
                             .textStyle(.caption, color: .secondary)
                             .accessibilityIdentifier("credits.dictionary")
                         if let url = URL(string: "https://www.edrdg.org/edrdg/licence.html") {
                             Link("The EDRDG's licence", destination: url).font(.caption)
+                        }
+                        if let url = URL(string: "https://kanjivg.tagaini.net") {
+                            Link("KanjiVG", destination: url).font(.caption)
+                        }
+                        if let url = URL(string: "https://en.wiktionary.org") {
+                            Link("Wiktionary", destination: url).font(.caption)
+                        }
+                        if let url = URL(string: "https://creativecommons.org/licenses/by-sa/4.0/") {
+                            Link("The Creative Commons Attribution-ShareAlike licence", destination: url).font(.caption)
                         }
                     }
                     if case .failure = dictionary {
@@ -49,7 +58,7 @@ struct CreditsView: View {
                 } header: {
                     Text("Japanese dictionary")
                 } footer: {
-                    Text("Word meanings in study mode come from JMdict, and kanji readings and meanings from KANJIDIC2.")
+                    Text("Word meanings in study mode come from JMdict, and kanji readings and meanings from KANJIDIC2. The parts of kanji come from KanjiVG, their older forms from Unicode, and their origins from Wiktionary, shortened.")
                 }
                 Section {
                     credit(
@@ -73,14 +82,22 @@ struct CreditsView: View {
         }
     }
 
-    /// The credit the EDRDG's licence asks for, in the words the dictionary file carries.
+    /// The credits the dictionary's sources ask for, in the words the dictionary file carries.
     /// The same words are kept here for a copy of the app whose dictionary cannot be read:
     /// the credit is owed either way.
     static func attribution(from dictionary: Result<JapaneseDictionary, JapaneseDictionary.Failure>) -> String {
         (try? dictionary.get().attribution) ?? fallbackAttribution
     }
 
-    static let fallbackAttribution = "This app uses the JMdict and KANJIDIC2 dictionary files. These files are the property of the Electronic Dictionary Research and Development Group, and are used in conformance with the Group's licence (https://www.edrdg.org/edrdg/licence.html)."
+    static let fallbackAttribution = """
+        This app uses the JMdict and KANJIDIC2 dictionary files. These files are the property of the Electronic Dictionary Research and Development Group, and are used in conformance with the Group's licence (https://www.edrdg.org/edrdg/licence.html).
+
+        Kanji components are from KanjiVG (https://kanjivg.tagaini.net), copyright Ulrich Apel, under the Creative Commons Attribution-ShareAlike 3.0 licence (https://creativecommons.org/licenses/by-sa/3.0/).
+
+        Older forms of kanji are from the Unicode Han Database, copyright Unicode, Inc. (https://www.unicode.org/license.txt).
+
+        Kanji origins are adapted and shortened from Wiktionary (https://en.wiktionary.org), by its contributors, under the Creative Commons Attribution-ShareAlike 4.0 licence (https://creativecommons.org/licenses/by-sa/4.0/), as extracted by Wiktextract (https://kaikki.org).
+        """
 
     /// "Books 1.0 (12)", from the app's own Info.plist.
     static func versionLine(info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> String {

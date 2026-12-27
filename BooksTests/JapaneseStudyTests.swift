@@ -4,6 +4,7 @@ import LanguageKitDictionary
 import Foundation
 import SpeechKit
 import SpeechKitPlayback
+import SwiftUI
 import Testing
 @testable import Books
 
@@ -144,6 +145,53 @@ struct JapaneseDictionaryTests {
         #expect(LessonView.facts(about: rare) == "13 strokes")
         #expect(dictionary.kanji("あ") == nil)
         #expect(dictionary.kanji("A") == nil)
+    }
+
+    @Test func tellsWhereAKanjiComesFrom() throws {
+        let work = try #require(dictionary.kanji("働"))
+        let facts = KanjiHistoryView.facts(about: work)
+        #expect(facts.map(\.title) == ["Radical", "Parts", "Use"])
+        #expect(facts[0].detail == "人 man (no. 9)")
+        #expect(facts[1].detail.hasPrefix("亻 (人, person) + 動 (move"))
+        let origin = try #require(work.origins.first)
+        #expect(KanjiHistoryView.title(for: origin, of: work) == "Origin")
+        #expect(KanjiHistoryView.explanation(of: origin) == "One part for meaning, one for sound · Made in Japan")
+
+        // A simplified kanji is explained by the form it had. 芸 is also an old Chinese
+        // character for a herb, which is not where Japan's 芸 comes from.
+        let art = try #require(dictionary.kanji("芸"))
+        #expect(art.olderForms == ["藝"] && art.origins.map(\.character) == ["藝"])
+        #expect(KanjiHistoryView.title(for: art.origins[0], of: art) == "Origin of 藝")
+        #expect(try #require(dictionary.kanji("弁")).olderForms.count == 3)
+
+        // A guess is told as one, and parts that leave strokes out are not listed.
+        let learn = try #require(dictionary.kanji("学"))
+        #expect(KanjiHistoryView.explanation(of: learn.origins[0]) == "Possibly: one part for meaning, one for sound")
+        #expect(try #require(dictionary.kanji("今")).components.isEmpty)
+
+        // Nothing is made up for a kanji the sources say nothing of.
+        let bare = KanjiDetail(literal: "〇", meanings: [], onReadings: [], kunReadings: [], grade: nil, strokes: nil, jlpt: nil, commonWords: [])
+        #expect(!KanjiHistoryView.hasContent(for: bare))
+    }
+
+    /// The notes are drawn by a new view when the lesson arrives; what was open stays open.
+    @Test func anOpenOriginStaysOpenWhenTheLessonArrives() {
+        let gloss = SentenceGloss.make(for: "働く。", dictionary: dictionary)
+        let lesson = SentenceLesson(translation: "", words: [], characters: [], grammar: [])
+        func height(_ lesson: SentenceLesson?, open: Set<String>) -> CGFloat {
+            let view = LessonView(lesson: lesson, language: .japanese, gloss: gloss, openKanji: .constant(open))
+            return UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 390, height: 10_000)).height
+        }
+        let closed = height(nil, open: [])
+        #expect(height(nil, open: ["働"]) > closed + 100)
+        #expect(height(lesson, open: ["働"]) == height(nil, open: ["働"]))
+        #expect(height(nil, open: ["学"]) == closed, "another kanji's section is not this one's")
+    }
+
+    @Test func mostEverydayKanjiHaveAnOrigin() {
+        let everyday = "日一国人年大十二本中長出三時行見月分後前生五間上東四今金九入学高円子外八六下来気小七山話女北午百書先名川千水半男西電校語土木聞食車何南万毎白天母火右読友左休父雨"
+        let without = everyday.filter { dictionary.kanji(String($0))?.origins.isEmpty != false }
+        #expect(without.count <= 4, "without an origin: \(without)")
     }
 
     @Test func glossesEveryWordAndKanjiOfASentence() {
