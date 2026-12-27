@@ -54,8 +54,10 @@ struct Services {
         let underTest = process.environment["XCTestConfigurationFilePath"] != nil
         guard underTest else {
             let catalog = LibraryCatalog()
-            // Long-form audio, so reading carries on with the screen locked.
-            let speaker = Speaker(audioSession: LongFormAudioSession())
+            // Long-form audio, so reading carries on while another app is in front.
+            let speaker = Speaker(
+                audioSession: LongFormAudioSession(),
+                neuralModelIsReady: { VoiceModelStatus.neuralVoicesCanStandIn(modelIsReady: KokoroModel.shared.isReady) })
             // Nothing syncs until the account signed in is known to be the library's own.
             let owner = LibraryOwner()
             let keyValues = {

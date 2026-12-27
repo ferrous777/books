@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SpeechKit
 import SpeechKitPlayback
+import UIKit
 
 /// Reads a book aloud from the reader's place, a sentence at a time, and reports the
 /// sentence and word being spoken so the page can highlight them and turn itself.
@@ -69,7 +70,7 @@ final class ReadAloudModel {
     /// Called once when reading stops, with the place to save.
     @ObservationIgnored private var onStop: (@MainActor (Int) -> Void)?
 
-    @ObservationIgnored private let session: PlaybackSession
+    @ObservationIgnored let session: PlaybackSession
     @ObservationIgnored private var text = ""
     @ObservationIgnored private var language = "en"
     @ObservationIgnored private var isJapanese = false
@@ -95,6 +96,19 @@ final class ReadAloudModel {
 
     /// How many sentences are queued ahead, so there is no gap between them.
     private static let lookahead = 2
+    /// How long a neural voice can read on while another app is in front. It makes its audio on
+    /// the GPU, which iOS refuses to apps in the background, so this much is made ahead while the
+    /// app is in front. When it runs out the voice waits for the app: another voice never
+    /// takes its place.
+    static let secondsAhead: Double = 15 * 60
+    /// The most sentences that may be, which bounds the audio kept when they are very short.
+    private static let mostAhead = 400
+
+    /// About how many UTF-16 units a neural voice reads in `secondsAhead`.
+    static func unitsAhead(isJapanese: Bool, rate: Float) -> Int {
+        // At the normal rate, some 15 letters a second in English and 7 characters in Japanese.
+        Int(secondsAhead * (isJapanese ? 7 : 15) * Double(0.5 + rate))
+    }
     /// Short enough for a neural voice, which takes about 510 sounds at once: roughly one
     /// per letter in English, more in Japanese. A failure halves it.
     static let defaultPieceLimit = 240
@@ -124,12 +138,35 @@ final class ReadAloudModel {
     init(
         speaker: Speaker, session: PlaybackSession,
         voiceModelState: @escaping @MainActor () -> KokoroModel.State = { KokoroModel.shared.state },
-        neuralVoicesCanRun: Bool = VoiceModelStatus.neuralVoicesCanRun
+        neuralVoicesCanRun: Bool = VoiceModelStatus.neuralVoicesCanRun,
+        notifications: NotificationCenter = .default
     ) {
+        self.notifications = notifications
         self.speaker = speaker
         self.session = session
         self.voiceModelState = voiceModelState
         self.neuralVoicesCanRun = neuralVoicesCanRun
+        speaker.requestsPreparedAhead = Self.mostAhead
+        // Sent as the device locks. Going to another app does not send it.
+        lockObserver = notifications.addObserver(
+            forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        }
+    }
+
+    isolated deinit {
+        if let lockObserver { notifications.removeObserver(lockObserver) }
+    }
+
+    @ObservationIgnored private let notifications: NotificationCenter
+    /// Stops the reading, playing or paused, when the device is locked.
+    @ObservationIgnored private var lockObserver: (any NSObjectProtocol)?
+
+    /// Keeps the screen from sleeping while a voice reads: left alone, the device would lock
+    /// itself part-way through a page, which stops the reading.
+    private func keepScreenAwake(_ awake: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = awake
     }
 
     /// False in the Simulator, where a system voice reads in place of a neural one.
@@ -149,6 +186,8 @@ final class ReadAloudModel {
         // The speaker has one user at a time. Anything else speaking through it, such as
         // study mode in another window, gives way, and hears of it as a cancellation.
         speaker.stop()
+        // A piece the voice cannot speak is read again smaller, not passed over.
+        speaker.stopsWhenARequestFails = true
         pieceLimit = Self.pieceLimit(for: language)
         failures = [:]
         voiceProblem = nil
@@ -162,10 +201,12 @@ final class ReadAloudModel {
         paragraphs = Self.paragraphs(in: text)
         guard paragraphs.contains(where: { $0.upperBound > offset }) else {
             self.bookID = nil
+            speaker.stopsWhenARequestFails = false
             return
         }
 
         isActive = true
+        keepScreenAwake(true)
         endedByLeaving = false
         readingID = UUID()
         session.onPlayWhenIdle = nil
@@ -219,7 +260,9 @@ final class ReadAloudModel {
         guard isActive else { return }
         endedByLeaving = leaving
         isActive = false
+        keepScreenAwake(false)
         readingID = nil
+        speaker.stopsWhenARequestFails = false
         listener?.cancel()
         listener = nil
         queued = [:]
@@ -243,6 +286,7 @@ final class ReadAloudModel {
         guard let index = paragraphs.firstIndex(where: { $0.upperBound > offset }) else { return }
         waitingSentences = Self.pieces(in: text, range: paragraphs[index], limit: pieceLimit, language: language).filter { $0.upperBound > offset }
         nextParagraph = index + 1
+        queuedRate = speaker.preferences.speechRate
         sentenceRange = waitingSentences.first
         fillQueue(from: offset)
     }
@@ -251,7 +295,9 @@ final class ReadAloudModel {
     /// - Parameter offset: Where in its sentence the first one starts, when part-way in.
     private func fillQueue(from offset: Int? = nil) {
         var offset = offset
-        while isActive, queued.count < 1 + Self.lookahead {
+        let unitsAhead = unitsToQueue
+        var units = queued.values.reduce(0) { $0 + $1.range.count }
+        while isActive, queued.count < 1 + Self.lookahead || (units < unitsAhead && queued.count < Self.mostAhead) {
             if waitingSentences.isEmpty {
                 guard nextParagraph < paragraphs.count else { return }
                 waitingSentences = Self.pieces(in: text, range: paragraphs[nextParagraph], limit: pieceLimit, language: language)
@@ -264,11 +310,24 @@ final class ReadAloudModel {
             offset = nil
             let voice = VoiceModelStatus.systemVoiceWhereNeuralCannotRun(
                 for: language, speaker: speaker, neuralVoicesCanRun: neuralVoicesCanRun)
-            if let id = speaker.enqueue(sentence, language: language, voice: voice, startingAt: start) {
+            if let id = speaker.enqueue(sentence, language: language, voice: voice, startingAt: start, rate: queuedRate) {
                 queued[id] = (range, range.lowerBound + start, voiceID(ofRequest: id))
+                units += range.count
             }
         }
     }
+
+    /// How much text to queue beyond the next few sentences: plenty for a neural voice that is
+    /// ready to speak, and none for a system voice, which can read in the background.
+    private var unitsToQueue: Int {
+        guard neuralVoicesCanRun, voiceModelState() == .ready,
+              speaker.defaultVoice(for: language)?.isNeural == true else { return 0 }
+        return Self.unitsAhead(isJapanese: isJapanese, rate: queuedRate)
+    }
+
+    /// The speed everything queued is read at. A new speed waits for a new queue, so the two
+    /// never mix.
+    @ObservationIgnored private var queuedRate: Float = 0.5
 
     /// The voice the speaker settled on for a request when it was queued.
     private func voiceID(ofRequest id: UUID) -> String? {
@@ -283,12 +342,23 @@ final class ReadAloudModel {
         return VoiceModelStatus(voiceID: request.voice?.id, model: voiceModelState())
     }
 
-    /// The reader chose another voice. A reading that is silent while its voice's model
-    /// downloads starts again from its place with the new voice, rather than waiting for a
-    /// voice the reader has given up on. Otherwise the change takes effect as the queue turns over.
+    /// The reader chose another voice: it reads on from the word reached. What is queued was
+    /// for the old one, and may be many minutes long. A paused reading stays paused.
     func voiceChanged() {
-        guard voiceDownload.isWaiting else { return }
+        guard isActive, speaker.current?.voice?.id != speaker.defaultVoice(for: language)?.id else { return }
+        requeue()
+    }
+
+    /// The reader closed the voice and speed sheet: a new speed applies from the word reached.
+    func speedSettled() {
+        guard isActive, speaker.preferences.speechRate != queuedRate else { return }
+        requeue()
+    }
+
+    private func requeue() {
+        let wasPaused = speaker.isPaused
         seek(to: offset, jumped: false)
+        if wasPaused { speaker.pause() }
     }
 
     /// Drops what is queued and reads on from a place in the book.
@@ -339,6 +409,17 @@ final class ReadAloudModel {
     private func skipParagraph() {
         guard isActive else { return }
         if let next = paragraphs.first(where: { $0.lowerBound > offset }) {
+            // Where it is queued already, what is before it is passed over and the rest kept:
+            // with another app in front, a neural voice could not make it again.
+            if let target = queued.first(where: { $0.value.from == next.lowerBound })?.key {
+                queued = queued.filter { $0.value.from >= next.lowerBound }
+                wordRange = nil
+                sentenceRange = queued[target]?.range
+                while let current = speaker.current, current.id != target { speaker.skip() }
+                move(to: next.lowerBound, jumped: true)
+                fillQueue()
+                return
+            }
             seek(to: next.lowerBound)
         } else {
             offset = text.utf16.count
@@ -351,6 +432,8 @@ final class ReadAloudModel {
         switch event {
         case .started(let request):
             guard let sentence = queued[request.id]?.range else { return }
+            // A tap on a word plays on from it even when the reading was paused.
+            keepScreenAwake(!speaker.isPaused)
             sentenceRange = sentence
             // A word marked by a tap stays marked until the voice reports its first word.
             move(to: sentence.lowerBound + request.startOffset)
@@ -377,8 +460,10 @@ final class ReadAloudModel {
                 offset = text.utf16.count
                 stop()
             }
-        case .paused, .resumed:
-            break
+        case .paused:
+            keepScreenAwake(false)
+        case .resumed:
+            keepScreenAwake(true)
         }
     }
 

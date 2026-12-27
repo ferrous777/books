@@ -545,6 +545,7 @@ struct ReaderView: View {
             .onChange(of: readAloud.speaker.preferences.voiceIdentifier(for: speechLanguage)) { _, _ in
                 if isReadingAloud { readAloud.voiceChanged() }
             }
+            .onDisappear { if isReadingAloud { readAloud.speedSettled() } }
     }
 
     /// The state of the model for the voice reading this book aloud.
