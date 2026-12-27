@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import LanguageKit
 import Testing
@@ -24,6 +25,18 @@ struct CloudSyncTests {
         LibraryStore(
             catalog: StubCatalog(failsDownloads: true), sync: keyValues, cloud: cloud,
             defaults: defaults(), directory: folder())
+    }
+
+    // MARK: - Records
+
+    /// CloudKit throws, stopping the app, on a field name with anything but letters, digits
+    /// and underscores in it.
+    @Test func fileFieldNamesAreOnesCloudKitTakes() {
+        let record = CKRecord(recordType: "Item")
+        for name in ["text", "ruby"] {
+            record[CloudKitSync.filePrefix + name] = "x" as NSString
+        }
+        #expect(record.allKeys().count == 2)
     }
 
     // MARK: - Books from files
@@ -96,6 +109,43 @@ struct CloudSyncTests {
             #expect(stats.booksFinished == 1)
         }
         #expect(phone.finished["OL1W"] == noon, "the first finish counts")
+    }
+
+    /// A new phone set up from the old one's backup, with both still in use.
+    @Test func aDeviceSetUpFromABackupKeepsItsReadingApart() {
+        let noon = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 5, hour: 12))!
+        let old = defaults(), new = defaults()
+        let first = ReadingStatsStore(defaults: old, cloud: LocalCloud(server: server), hardwareID: "old")
+        first.record(.init(seconds: 600, pages: 5), at: noon)
+        for (key, value) in old.dictionaryRepresentation() where key.hasPrefix("reading.") { new.set(value, forKey: key) }
+
+        let second = ReadingStatsStore(defaults: new, cloud: LocalCloud(server: server), hardwareID: "new")
+        #expect(second.day(noon).seconds == 600, "the backup's reading is there, once")
+        second.record(.init(seconds: 60, pages: 1), at: noon)
+        first.record(.init(seconds: 30, pages: 1), at: noon)
+        #expect(first.day(noon).seconds == 690)
+        #expect(second.day(noon).seconds == 690)
+
+        let again = ReadingStatsStore(defaults: new, hardwareID: "new")
+        #expect(again.day(noon).seconds == 690, "and still after a relaunch")
+    }
+
+    @Test func dataErasedInICloudSettingsIsNotSentUpAgain() {
+        #expect(!CloudKitSync.sendsEverythingAgain(after: .purged))
+        #expect(CloudKitSync.sendsEverythingAgain(after: .deleted))
+        #expect(!CloudKitSync.sendsEverythingAgain(after: .encryptedDataReset))
+    }
+
+    @Test func onlyALaterChangeIsSentAgainOverTheServers() {
+        func record(_ time: TimeInterval?) -> CKRecord {
+            let record = CKRecord(recordType: "Item")
+            record["modified"] = time.map(Date.init(timeIntervalSince1970:))
+            return record
+        }
+        #expect(CloudKitSync.isNewer(record(2), than: record(1)))
+        #expect(!CloudKitSync.isNewer(record(1), than: record(2)))
+        #expect(!CloudKitSync.isNewer(record(1), than: record(1)), "the same change")
+        #expect(CloudKitSync.isNewer(record(1), than: record(nil)))
     }
 
     @Test func anotherDevicesReadingSurvivesARelaunch() {

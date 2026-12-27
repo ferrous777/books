@@ -64,7 +64,10 @@ struct Services {
                 marks: MarkStore(sync: CloudKeyValueSync()),
                 // The widget reads its figures from the app group's defaults, and is redrawn
                 // when a stretch of reading ends.
-                stats: ReadingStatsStore(shared: UserDefaults(suiteName: ReadingSnapshot.appGroup), cloud: cloud) {
+                stats: ReadingStatsStore(
+                    shared: UserDefaults(suiteName: ReadingSnapshot.appGroup), cloud: cloud,
+                    hardwareID: UIDevice.current.identifierForVendor?.uuidString
+                ) {
                     WidgetCenter.shared.reloadTimelines(ofKind: ReadingSnapshot.widgetKind)
                 },
                 settings: .standard,

@@ -8,11 +8,13 @@ import os
 /// and everything stays on the device.
 ///
 /// Everything is an `Item` record in one zone, named `kind.key`, with a `modified` date, a
-/// `data` field and a `file.<name>` asset for each file.
+/// `data` field and a `file_<name>` asset for each file. Field names may only have letters,
+/// digits and underscores: CloudKit throws, and the app stops, on any other character.
 @MainActor
 final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
     static let containerIdentifier = "iCloud.com.psion.books"
     private static let recordType = "Item"
+    static let filePrefix = "file_"
     private let zoneID = CKRecordZone.ID(zoneName: "Books")
     private let logger = Logger(subsystem: "com.psion.books", category: "CloudKitSync")
 
@@ -79,10 +81,10 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
                 break
             }
         case .fetchedDatabaseChanges(let changes):
-            // The reader removed the app's iCloud data in Settings: send everything up again.
-            if changes.deletions.contains(where: { $0.zoneID == zoneID }) {
+            if let deletion = changes.deletions.first(where: { $0.zoneID == zoneID }) {
                 systemFields = [:]
                 saveSystemFields()
+                guard Self.sendsEverythingAgain(after: deletion.reason) else { break }
                 syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
                 queueEverything()
             }
@@ -117,7 +119,11 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
         let pending = syncEngine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { id in
-            await self.record(for: id)
+            if let record = await self.record(for: id) { return record }
+            // Nothing is held there any more. The engine keeps a change until it is told
+            // to drop it, and would ask for this one again every time.
+            syncEngine.state.remove(pendingRecordZoneChanges: [.saveRecord(id)])
+            return nil
         }
     }
 
@@ -134,7 +140,7 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
     }
 
     /// The record to send up for an id, built on the server's last copy where there is one.
-    /// `nil` when its participant no longer holds anything there, which drops the change.
+    /// `nil` when its participant no longer holds anything there.
     private func record(for id: CKRecord.ID) -> CKRecord? {
         guard let (kind, key) = Self.parse(id.recordName),
               let payload = participants[kind]?.cloudPayload(forKey: key) else { return nil }
@@ -148,7 +154,7 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
         record["modified"] = payload.modified
         record["data"] = payload.data
         for (name, url) in payload.files {
-            record["file.\(name)"] = CKAsset(fileURL: url)
+            record[Self.filePrefix + name] = CKAsset(fileURL: url)
         }
         return record
     }
@@ -159,9 +165,9 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
         guard let (kind, key) = Self.parse(record.recordID.recordName),
               let modified = record["modified"] as? Date else { return }
         var files: [String: URL] = [:]
-        for name in record.allKeys() where name.hasPrefix("file.") {
+        for name in record.allKeys() where name.hasPrefix(Self.filePrefix) {
             if let url = (record[name] as? CKAsset)?.fileURL {
-                files[String(name.dropFirst("file.".count))] = url
+                files[String(name.dropFirst(Self.filePrefix.count))] = url
             }
         }
         let payload = CloudPayload(modified: modified, data: record["data"] as? Data, files: files)
@@ -176,6 +182,7 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
             // and send ours again on top of it if ours is.
             if let server = failure.error.serverRecord {
                 take(server)
+                guard Self.isNewer(failure.record, than: server) else { break }
             }
             syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
         case .zoneNotFound:
@@ -190,6 +197,20 @@ final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
             // Network trouble and the like are retried by the engine.
             logger.error("Could not save \(id.recordName, privacy: .public): \(failure.error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Whether to send up all there is after the zone was deleted. Not when the reader erased
+    /// the app's data in iCloud's settings, or reset their encrypted data: Apple asks that it
+    /// not be sent back. It stays on the device, which may hold the only copy, and only what
+    /// changes from then on goes up.
+    static func sendsEverythingAgain(after reason: CKDatabase.DatabaseChange.Deletion.Reason) -> Bool {
+        reason == .deleted
+    }
+
+    /// Whether a record turned down by the server is a later change than the server's own.
+    static func isNewer(_ ours: CKRecord, than server: CKRecord) -> Bool {
+        guard let ours = ours["modified"] as? Date else { return false }
+        return ours > (server["modified"] as? Date ?? .distantPast)
     }
 
     private func queueEverything() {

@@ -48,7 +48,7 @@ final class ReadingStatsStore {
     /// The reading done on the reader's other devices, by device.
     @ObservationIgnored private var others: [String: DeviceReading] = [:]
     /// This device's name for its reading in iCloud.
-    @ObservationIgnored private let deviceID: String
+    @ObservationIgnored private var deviceID: String
     @ObservationIgnored private let cloud: any CloudSync
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -61,6 +61,7 @@ final class ReadingStatsStore {
     private static let finishedKey = "reading.finished"
     private static let othersKey = "reading.otherDevices"
     private static let deviceKey = "reading.deviceID"
+    private static let hardwareKey = "reading.hardwareID"
     private static let modifiedKey = "reading.modified"
     static let cloudKind = "stats"
     /// Speed is not shown until this much reading has been timed.
@@ -68,9 +69,10 @@ final class ReadingStatsStore {
 
     /// - Parameters:
     ///   - shared: The defaults shared with the widget. `nil` keeps the figures to the app.
+    ///   - hardwareID: What tells this device from one its backup is restored to.
     init(
         defaults: UserDefaults = .standard, shared: UserDefaults? = nil, calendar: Calendar = .current,
-        cloud: any CloudSync = NoCloudSync(),
+        cloud: any CloudSync = NoCloudSync(), hardwareID: String? = nil,
         onSnapshot: @escaping @MainActor () -> Void = {}
     ) {
         self.defaults = defaults
@@ -102,10 +104,24 @@ final class ReadingStatsStore {
            let saved = try? JSONDecoder().decode([String: DeviceReading].self, from: data) {
             others = saved
         }
+        if let hardwareID {
+            if let saved = defaults.string(forKey: Self.hardwareKey), saved != hardwareID { becomeANewDevice() }
+            defaults.set(hardwareID, forKey: Self.hardwareKey)
+        }
         combine(updatingWidget: false)
         cloud.register(self, kind: Self.cloudKind)
     }
 
+    /// Everything here came in another device's backup. That device may still be in use and
+    /// sending up its reading under its own name, so what came is its, and this one starts anew.
+    private func becomeANewDevice() {
+        others[deviceID] = own
+        own = DeviceReading()
+        deviceID = UUID().uuidString
+        defaults.set(try? JSONEncoder().encode(others), forKey: Self.othersKey)
+        defaults.set(deviceID, forKey: Self.deviceKey)
+        for key in [Self.daysKey, Self.finishedKey, Self.modifiedKey] { defaults.removeObject(forKey: key) }
+    }
 
     // MARK: - Recording
 
