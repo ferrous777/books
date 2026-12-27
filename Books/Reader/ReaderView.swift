@@ -162,6 +162,7 @@ struct ReaderView: View {
                     highlight: isReadingAloud ? nil : model.range(model.cursor, onPage: page),
                     spokenSentence: model.range(readAloud.sentenceRange(in: book.id), onPage: page),
                     spokenWord: model.range(readAloud.wordRange(in: book.id), onPage: page),
+                    hasSpokenWord: readAloud.wordRange(in: book.id) != nil,
                     highlightColor: theme.colors.feedback.danger.onSurface,
                     marks: marks.highlights(in: book.id).compactMap { model.range($0.range, onPage: page) },
                     markColor: theme.colors.feedback.warning.onSurface)

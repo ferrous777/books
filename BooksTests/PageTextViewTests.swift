@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import SwiftUIKit
 import Testing
 import UIKit
 @testable import Books
@@ -46,5 +48,74 @@ struct PageTextViewTests {
             }
             #expect(page.bands(for: (length - 1)..<(length + 1)).isEmpty, "a range past the text marks nothing")
         }
+    }
+
+    // MARK: - Following the voice
+
+    /// A page on screen with one word marked, and the words of its first two lines.
+    private func markedPage() throws -> (view: PageTextUIView, first: [Range<Int>], second: [Range<Int>]) {
+        let view = PageTextUIView(frame: CGRect(origin: .zero, size: Self.size))
+        view.layoutIfNeeded()
+        let page = TypesetPage(Self.english, color: .black, size: Self.size)
+        let words = FocusText.words(in: Self.english.text).map(\.range)
+        let top = try #require(page.bands(for: words[0]).first).midY
+        let first = words.filter { page.bands(for: $0).first?.midY == top }
+        view.show(Self.english, marks: Self.spoken(first[0]))
+        return (view, first, Array(words.dropFirst(first.count)))
+    }
+
+    private static func spoken(_ word: Range<Int>, passages: [Range<Int>] = []) -> PageTextUIView.Marks {
+        PageTextUIView.Marks(passages: passages, sentence: 0..<english.text.utf16.count, word: word, hasSpokenWord: true)
+    }
+
+    private func layers(_ view: PageTextUIView) -> [CAShapeLayer] {
+        [view.markerLayer, view.inkMask, view.underlineLayer]
+    }
+
+    @Test(.enabled(if: !UIAccessibility.isReduceMotionEnabled))
+    func aGlideStopsWhenTheVoiceMovesToANewLine() throws {
+        let (view, first, second) = try markedPage()
+        view.show(Self.english, marks: Self.spoken(first[1]))
+        #expect(layers(view).allSatisfy { $0.animation(forKey: "path") != nil }, "a step along a line glides")
+
+        view.show(Self.english, marks: Self.spoken(second[0]))
+        #expect(layers(view).allSatisfy { $0.animation(forKey: "path") == nil }, "no glide is left running")
+        #expect(layers(view).allSatisfy { $0.animation(forKey: "opacity") != nil }, "the new line fades in")
+    }
+
+    @Test func aNewLayoutPutsTheMarkInPlace() throws {
+        let (view, first, _) = try markedPage()
+        view.show(Self.english, marks: Self.spoken(first[1]))
+        var larger = Self.english
+        larger.style = PageStyle(fontSize: 24)
+        view.show(larger, marks: Self.spoken(first[2]))
+        #expect(layers(view).allSatisfy { ($0.animationKeys() ?? []).isEmpty })
+    }
+
+    @Test func highlightingAPassageLeavesTheSpokenWordAlone() throws {
+        let (view, first, _) = try markedPage()
+        view.show(Self.english, marks: Self.spoken(first[0], passages: [first[2]]))
+        #expect(layers(view).allSatisfy { ($0.animationKeys() ?? []).isEmpty && $0.opacity == 1 })
+    }
+
+    @Test func bothHalvesOfASentenceAcrossTwoPagesAreTintedAlike() {
+        let view = PageTextUIView(frame: CGRect(origin: .zero, size: Self.size))
+        view.layoutIfNeeded()
+        view.show(Self.english, marks: .init(sentence: 0..<20, word: 4..<9, hasSpokenWord: true))
+        #expect(view.tintLayer.opacity == 0.07)
+        view.show(Self.english, marks: .init(sentence: 0..<20, word: nil, hasSpokenWord: true))
+        #expect(view.tintLayer.opacity == 0.07, "the word is on the facing page")
+        view.show(Self.english, marks: .init(sentence: 0..<20, word: nil, hasSpokenWord: false))
+        #expect(view.tintLayer.opacity == 0.16, "the voice reports no words")
+    }
+
+    /// The marker glides only while the page's content compares equal, so a theme colour has
+    /// to convert to an equal `UIColor` each time the reader updates.
+    @Test func themeColoursStayEqualBetweenUpdates() {
+        func colors() -> [UIColor] {
+            let colors = WashiTheme().colors
+            return [colors.text.primary, colors.feedback.danger.onSurface, colors.feedback.warning.onSurface].map { UIColor($0) }
+        }
+        #expect(colors() == colors())
     }
 }

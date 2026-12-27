@@ -18,6 +18,9 @@ struct PageTextView: UIViewRepresentable {
     /// The word being read aloud. A marker glides to it, its letters take the highlight
     /// colour and a little more weight, and an underline follows a beat behind.
     var spokenWord: Range<Int>?
+    /// True while the voice has a word marked anywhere in the book. The word may be on the
+    /// facing page, and both halves of its sentence are tinted alike.
+    var hasSpokenWord = false
     var highlightColor: Color = .accentColor
     /// Passages the reader has highlighted, as ranges of this page's text.
     var marks: [Range<Int>] = []
@@ -31,11 +34,13 @@ struct PageTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PageTextUIView, context: Context) {
-        view.content = PageTextUIView.Content(
-            text: text, ruby: ruby, style: style, color: UIColor(color),
-            highlightColor: UIColor(highlightColor), markColor: UIColor(markColor))
-        view.marks = PageTextUIView.Marks(
-            passages: marks, highlight: highlight, sentence: spokenSentence, word: spokenWord)
+        view.show(
+            PageTextUIView.Content(
+                text: text, ruby: ruby, style: style, color: UIColor(color),
+                highlightColor: UIColor(highlightColor), markColor: UIColor(markColor)),
+            marks: PageTextUIView.Marks(
+                passages: marks, highlight: highlight, sentence: spokenSentence, word: spokenWord,
+                hasSpokenWord: hasSpokenWord))
         view.accessibilityLabel = text
     }
 }
@@ -57,7 +62,7 @@ final class PageTextUIView: UIView {
     struct Content: Equatable {
         let text: String
         var ruby: [RubySpan] = []
-        let style: PageStyle
+        var style: PageStyle
         let color: UIColor
         let highlightColor: UIColor
         var markColor: UIColor = .systemYellow
@@ -69,30 +74,23 @@ final class PageTextUIView: UIView {
         var highlight: Range<Int>?
         var sentence: Range<Int>?
         var word: Range<Int>?
+        /// True while a word is marked here or on the facing page.
+        var hasSpokenWord = false
     }
 
     /// How strongly a highlighted passage is laid over the page.
     static let markOpacity: CGFloat = 0.3
 
-    var content: Content? {
-        didSet {
-            if content != oldValue { rebuild() }
-        }
-    }
-
-    var marks = Marks() {
-        didSet {
-            if marks != oldValue { updateMarks(animated: true) }
-        }
-    }
+    private var content: Content?
+    private var marks = Marks()
 
     private let passagesLayer = CAShapeLayer()
-    private let tintLayer = CAShapeLayer()
-    private let markerLayer = CAShapeLayer()
+    let tintLayer = CAShapeLayer()
+    let markerLayer = CAShapeLayer()
     private let textView = TypesetTextView()
     private let inkView = TypesetTextView()
-    private let inkMask = CAShapeLayer()
-    private let underlineLayer = CAShapeLayer()
+    let inkMask = CAShapeLayer()
+    let underlineLayer = CAShapeLayer()
 
     private var typeset: TypesetPage?
     private var laidOutSize: CGSize = .zero
@@ -133,6 +131,20 @@ final class PageTextUIView: UIView {
         if bounds.size != laidOutSize { rebuild() }
     }
 
+    /// Shows a page and its marks. The two are set together because marks are ranges of the
+    /// text they came with: when the text changes, its marks are put in place, not glided to.
+    func show(_ content: Content, marks: Marks) {
+        let isNewContent = content != self.content
+        let areNewMarks = marks != self.marks
+        self.content = content
+        self.marks = marks
+        if isNewContent {
+            rebuild()
+        } else if areNewMarks {
+            updateMarks(animated: true)
+        }
+    }
+
     // MARK: - Text
 
     /// Typesets the page and draws it in both inks, then puts the marks back in place.
@@ -170,6 +182,10 @@ final class PageTextUIView: UIView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if !animated {
+            // Moves still running were between places in the old layout.
+            for layer in [tintLayer, markerLayer, inkMask, underlineLayer] { layer.removeAllAnimations() }
+        }
         passagesLayer.path = Self.path(
             for: marks.passages.flatMap { typeset.bands(for: $0) }, outset: tintOutset, radius: { _ in 3 })
         updateTint(bands(marks.sentence ?? marks.highlight), animated: animated)
@@ -183,10 +199,10 @@ final class PageTextUIView: UIView {
     /// How far a band reaches past its characters: less in Japanese, which has no spaces.
     private var tintOutset: CGSize { CGSize(width: isJapanese ? 1 : 2, height: 1) }
 
-    /// The sentence tint stays faint while a word is marked inside it, and firms up when
+    /// The sentence tint stays faint while a word is marked in it, on either page, and firms up when
     /// the voice reports no words, so the place is still clear.
     private func updateTint(_ bands: [CGRect], animated: Bool) {
-        let opacity: Float = marks.sentence == nil ? 0.22 : (marks.word == nil ? 0.16 : 0.07)
+        let opacity: Float = marks.sentence == nil ? 0.22 : (marks.hasSpokenWord ? 0.07 : 0.16)
         let path = Self.path(for: bands, outset: tintOutset, radius: { _ in 3 })
         if animated, tintLayer.path != path {
             let fade = CATransition()
@@ -212,6 +228,8 @@ final class PageTextUIView: UIView {
             }
             return
         }
+        // Another mark on the page changed, not the word: leave it, and any glide to it, be.
+        if fades, bands == wordBands, markerLayer.opacity > 0 { return }
 
         let markerOutset = isJapanese ? CGSize(width: 1, height: 1) : CGSize(width: 3, height: 1.5)
         let marker = Self.path(for: bands, outset: markerOutset) { min($0.width, $0.height) * 0.3 }
@@ -237,6 +255,8 @@ final class PageTextUIView: UIView {
             animate(underlineLayer, "path", from: underlineLayer.presentation()?.path, duration: 0.24)
         } else if fades {
             for layer in layers {
+                // A glide still running would sweep across the page to the new line.
+                layer.removeAnimation(forKey: "path")
                 // Fades up from nothing, or from a dip when it leaves one line for another.
                 animate(layer, "opacity", from: layer.opacity == 0 ? 0 : 0.3, duration: 0.14)
             }
