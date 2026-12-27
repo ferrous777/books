@@ -196,6 +196,26 @@ struct ReadAloudTests {
         #expect(model.isPlaying)
     }
 
+    /// Every voice reads on with the device locked and in other apps.
+    @Test func lockingTheDeviceOrGoingToAnotherAppLeavesTheReadingAlone() async {
+        var saved: Int?
+        model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "", onStop: { saved = $0 })
+        await settle()
+        for name in [
+            UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+            UIApplication.protectedDataWillBecomeUnavailableNotification,
+        ] {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
+        await settle()
+        #expect(model.isActive && model.isPlaying)
+        #expect(saved == nil)
+        engine.finish()
+        await settle()
+        #expect(engine.spoken.count == 2, "the next sentence follows")
+        model.stop()
+    }
+
     @Test func aReadingEndedByItsScreenClosingSaysSo() {
         model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "")
         model.stop(leaving: true)
@@ -514,7 +534,7 @@ private func readAloudModel(
         catalog: VoiceCatalog(systemVoices: FixedVoices(list: systemVoices), neuralVoices: [voice]),
         systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
     return ReadAloudModel(
-        speaker: speaker, session: PlaybackSession(speaker: speaker, system: system), voiceModelState: { voiceModel }, neuralVoicesCanRun: true)
+        speaker: speaker, session: PlaybackSession(speaker: speaker, system: system), voiceModelState: { voiceModel })
 }
 
 /// Long sentences, and a voice that cannot speak them whole.
@@ -686,7 +706,7 @@ struct LongSentenceTests {
             catalog: VoiceCatalog(systemVoices: ReadAloudTests.NoVoices(), neuralVoices: [voice]),
             systemEngine: engine, neuralEngine: engine, audioSession: UnmanagedAudioSession())
         let model = ReadAloudModel(
-            speaker: speaker, session: PlaybackSession(speaker: speaker, system: system), voiceModelState: { .ready }, neuralVoicesCanRun: true)
+            speaker: speaker, session: PlaybackSession(speaker: speaker, system: system), voiceModelState: { .ready })
         let text = "吾輩は猫である。名前はまだ無い。"
         model.start(bookID: "neko", text: text, at: 0, language: "ja", title: "吾輩は猫である", author: "夏目漱石")
         await settle()
@@ -817,30 +837,35 @@ struct LongSentenceTests {
         model.stop()
     }
 
-    /// With the phone locked nothing but the chosen voice speaks: minutes of it are queued.
-    @Test func theChosenNeuralVoiceIsQueuedMinutesAheadAndNeverReplaced() async {
+    /// Nothing but the chosen voice speaks, with the device locked too. A neural voice makes
+    /// its audio there, so like a system voice it needs only the next few sentences queued,
+    /// each made ahead.
+    @Test func theChosenNeuralVoiceIsQueuedAFewSentencesAheadAndNeverReplaced() async {
         let text = Array(repeating: Self.dorian, count: 60).joined(separator: "\n\n")
-        let model = readAloudModel(
-            engine: engine, system: system, neural: true, voiceModel: .ready, systemVoices: [FixedVoices.samantha])
-        model.start(bookID: "dorian", text: text, at: 0, title: "Dorian Gray", author: "")
-        await settle()
-        let queued = model.speaker.pending.reduce(0) { $0 + $1.text.utf16.count }
-        #expect(queued > ReadAloudModel.unitsAhead(isJapanese: false, rate: 0.5) * 9 / 10)
-
-        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
-        for _ in 0..<5 {
-            engine.finish()
+        for voiceModel in [KokoroModel.State.ready, .downloading(progress: 0.5)] {
+            let model = readAloudModel(
+                engine: engine, system: system, neural: true, voiceModel: voiceModel, systemVoices: [FixedVoices.samantha])
+            #expect(model.speaker.requestsPreparedAhead == ReadAloudModel.lookahead)
+            model.start(bookID: "dorian", text: text, at: 0, title: "Dorian Gray", author: "")
             await settle()
-        }
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-        #expect(engine.spoken.allSatisfy { $0.voice?.isNeural == true })
-        #expect(model.speaker.pending.allSatisfy { $0.voice?.isNeural == true })
-        model.stop()
+            #expect(model.speaker.pending.count == ReadAloudModel.lookahead)
 
-        // A system voice reads in the background, so it needs no more than the next few.
-        model.speaker.preferences.setVoiceIdentifier(nil, for: "en")
+            NotificationCenter.default.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            for _ in 0..<5 {
+                engine.finish()
+                await settle()
+            }
+            #expect(model.isActive)
+            #expect(engine.spoken.allSatisfy { $0.voice?.isNeural == true }, "\(voiceModel)")
+            #expect(model.speaker.pending.count == ReadAloudModel.lookahead)
+            #expect(model.speaker.pending.allSatisfy { $0.voice?.isNeural == true })
+            model.stop()
+        }
+
+        let model = readAloudModel(engine: engine, system: system, neural: false, voiceModel: .ready, systemVoices: [FixedVoices.samantha])
         model.start(bookID: "dorian", text: text, at: 0, title: "Dorian Gray", author: "")
-        #expect(model.speaker.pending.count == 2)
+        #expect(model.speaker.pending.count == ReadAloudModel.lookahead)
         model.stop()
     }
 
@@ -961,7 +986,7 @@ struct VoiceModelStatusTests {
     }
 
     @Test func theReaderIsToldTheSizeTheProgressAndTheReason() {
-        #expect(VoiceModelStatus.notDownloaded.message?.contains("327 MB") == true)
+        #expect(VoiceModelStatus.notDownloaded.message?.contains("138 MB") == true)
         #expect(VoiceModelStatus.downloading(0.42).message?.contains("42") == true)
         #expect(VoiceModelStatus.failed("offline").message == "offline")
     }
@@ -997,27 +1022,17 @@ struct StudyVoiceTests {
             bookID: "OL1W", speaker: speaker,
             store: LessonStore(directory: URL.temporaryDirectory.appending(path: "BooksTests-\(UUID().uuidString)")),
             teacher: { language, _ in StudyModelTests.teacherWithIntelligenceOff(language) },
-            voiceModelState: voiceModel, neuralVoicesCanRun: true)
-    }
-
-    @Test func whereNeuralVoicesCannotRunASystemVoiceAlwaysReads() async {
-        let speaker = speaker()
-        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .ready }, neuralVoicesCanRun: false)?.isNeural == false)
-        #expect(VoiceModelStatus.systemVoiceWhereNeuralCannotRun(for: "en", speaker: speaker, neuralVoicesCanRun: false)?.isNeural == false)
-        #expect(VoiceModelStatus.systemVoiceWhereNeuralCannotRun(for: "en", speaker: speaker, neuralVoicesCanRun: true) == nil)
-        speaker.preferences.setVoiceIdentifier(nil, for: "en")
-        #expect(VoiceModelStatus.systemVoiceWhereNeuralCannotRun(for: "en", speaker: speaker, neuralVoicesCanRun: false) == nil,
-                "a system voice already saved speaks as it is")
+            voiceModelState: voiceModel)
     }
 
     @Test func aSystemVoiceStandsInWhileTheNeuralModelIsMissing() async {
         let speaker = speaker()
-        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .failed("offline") }, neuralVoicesCanRun: true)?.isNeural == false)
-        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .notDownloaded }, neuralVoicesCanRun: true)?.isNeural == false)
-        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .downloading(progress: 0.5) }, neuralVoicesCanRun: true)?.isNeural == false)
-        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .ready }, neuralVoicesCanRun: true) == nil, "the saved voice speaks")
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .failed("offline") })?.isNeural == false)
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .notDownloaded })?.isNeural == false)
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .downloading(progress: 0.5) })?.isNeural == false)
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .ready }) == nil, "the saved voice speaks")
         speaker.preferences.setVoiceIdentifier(nil, for: "en")
-        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .failed("offline") }, neuralVoicesCanRun: true) == nil)
+        #expect(VoiceModelStatus.standIn(for: "en", speaker: speaker, model: { .failed("offline") }) == nil)
         #expect(VoiceModelStatus.standIn(for: "en", speaker: self.speaker(systemVoices: []), model: { .failed("offline") }) == nil,
                 "with no other voice there is nothing to stand in")
     }

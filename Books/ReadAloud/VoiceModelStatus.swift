@@ -31,7 +31,7 @@ enum VoiceModelStatus: Equatable {
     }
 
     /// The size of the download, for telling the reader before it starts.
-    static let downloadSize = "327 MB"
+    static let downloadSize = "138 MB"
     static let unknownFailure = "The voice model could not be downloaded."
 
     /// True while a reading with this voice is silent because its model is still on the way.
@@ -55,26 +55,6 @@ enum VoiceModelStatus: Equatable {
 }
 
 extension VoiceModelStatus {
-    /// False in the Simulator. Neural voices run on the GPU through MLX, which cannot set up
-    /// its Metal device there and stops the app rather than reporting an error.
-    static var neuralVoicesCanRun: Bool {
-        #if targetEnvironment(simulator)
-        false
-        #else
-        true
-        #endif
-    }
-
-    /// The best installed system voice, where neural voices cannot run and the saved voice is
-    /// neural. `nil` everywhere else, which lets the saved voice speak.
-    @MainActor
-    static func systemVoiceWhereNeuralCannotRun(
-        for language: String, speaker: Speaker, neuralVoicesCanRun: Bool = neuralVoicesCanRun
-    ) -> SpeechKitVoice? {
-        guard !neuralVoicesCanRun, KokoroVoice.isKokoro(speaker.preferences.voiceIdentifier(for: language)) else { return nil }
-        return speaker.catalog.voices(for: language).first { !$0.isNeural }
-    }
-
     /// A voice to speak with at once when the saved one is a neural voice whose model is
     /// not on the device: the best installed system voice. `nil` when the saved voice can
     /// speak now, and when there is no other. The saved choice is left as it is, so the
@@ -84,11 +64,9 @@ extension VoiceModelStatus {
     /// mode's, which has no place to show the download.
     @MainActor
     static func standIn(
-        for language: String, speaker: Speaker, model: @MainActor () -> KokoroModel.State,
-        neuralVoicesCanRun: Bool = neuralVoicesCanRun
+        for language: String, speaker: Speaker, model: @MainActor () -> KokoroModel.State
     ) -> SpeechKitVoice? {
-        guard KokoroVoice.isKokoro(speaker.preferences.voiceIdentifier(for: language)),
-              !neuralVoicesCanRun || model() != .ready else { return nil }
+        guard KokoroVoice.isKokoro(speaker.preferences.voiceIdentifier(for: language)), model() != .ready else { return nil }
         return speaker.catalog.voices(for: language).first { !$0.isNeural }
     }
 }

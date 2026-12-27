@@ -617,15 +617,17 @@ struct LaunchAndAboutTests {
 
     @Test func theLicencesOfWhatTheAppIsBuiltWithAreInTheAppToReadOffline() throws {
         let licenses = BundledLicense.all()
-        #expect(Set(licenses.map(\.name)).isSuperset(of: ["Kokoro-82M", "kokoro-ios", "MLX Swift", "MLXUtilsLibrary", "MisakiSwift", "swift-numerics", "Unicode Han Database", "ZIPFoundation"]))
-        // The Kokoro inference code SpeechKit vendors is MIT, separate from the model's weights.
-        let inference = try #require(licenses.first { $0.name == "kokoro-ios" }).text
-        #expect(inference.contains("MIT License") && inference.contains("Copyright (c) 2025 Lassi Maksimainen") && inference.contains("Permission is hereby granted"))
+        #expect(Set(licenses.map(\.name)) == ["Kokoro-82M", "kokoro-82m-coreml", "kokoro-ios", "MLXUtilsLibrary", "MisakiSwift", "Unicode Han Database"],
+                "MLX Swift, swift-numerics and ZIPFoundation left with MLX")
+        // SpeechKit's English word timing is ported from kokoro-ios, which is MIT.
+        let timing = try #require(licenses.first { $0.name == "kokoro-ios" }).text
+        #expect(timing.contains("MIT License") && timing.contains("Copyright (c) 2025 Lassi Maksimainen") && timing.contains("Permission is hereby granted"))
         // MIT asks for the copyright and permission notice; Apache 2.0 for a copy of the licence.
-        let mlx = try #require(licenses.first { $0.name == "MLX Swift" }).text
-        #expect(mlx.contains("MIT License") && mlx.contains("Copyright (c) 2023 ml-explore") && mlx.contains("Permission is hereby granted"))
-        let kokoro = try #require(licenses.first { $0.name == "Kokoro-82M" }).text
-        #expect(kokoro.contains("Kokoro-82M") && kokoro.contains("downloaded by SpeechKit") && !kokoro.contains("bundled with the app") && kokoro.contains("Version 2.0, January 2004") && kokoro.contains("END OF TERMS AND CONDITIONS"))
+        for name in ["Kokoro-82M", "kokoro-82m-coreml"] {
+            let model = try #require(licenses.first { $0.name == name }).text
+            #expect(model.contains("Kokoro-82M") && model.contains("downloaded by SpeechKit") && !model.contains("bundled with the app") && model.contains("Version 2.0, January 2004") && model.contains("END OF TERMS AND CONDITIONS"), "\(name)")
+        }
+        #expect(try #require(licenses.first { $0.name == "kokoro-82m-coreml" }).text.contains("FluidInference"))
         for license in licenses {
             #expect(license.text.count > 500, "\(license.name) has its full text")
         }
