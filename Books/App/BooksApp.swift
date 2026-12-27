@@ -50,7 +50,7 @@ struct Services {
         let underTest = process.environment["XCTestConfigurationFilePath"] != nil
         guard underTest else {
             let catalog = LibraryCatalog()
-            // Long-form audio, so reading carries on with the screen locked.
+            // Long-form audio, so reading carries on while another app is in front.
             let speaker = Speaker(audioSession: LongFormAudioSession())
             let cloud = CloudKitSync()
             let lessonSync = LessonSync(cloud: cloud)

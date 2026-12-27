@@ -196,6 +196,24 @@ struct ReadAloudTests {
         #expect(model.isPlaying)
     }
 
+    @Test func lockingTheDeviceStopsTheReadingAndSavesThePlace() async {
+        // Its own centre: other tests' readings run at the same time.
+        let notifications = NotificationCenter()
+        let model = ReadAloudModel(speaker: model.speaker, session: PlaybackSession(speaker: model.speaker, system: system), notifications: notifications)
+        for isPaused in [false, true] {
+            var saved: Int?
+            model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "", onStop: { saved = $0 })
+            await settle()
+            if isPaused { model.pause() }
+            notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            #expect(model.isActive, "going to another app does not stop it")
+            notifications.post(name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+            #expect(!model.isActive && model.speaker.current == nil)
+            #expect(saved == model.offset)
+            #expect(!model.endedByLeaving, "so no screen starts it again")
+        }
+    }
+
     @Test func aReadingEndedByItsScreenClosingSaysSo() {
         model.start(bookID: "emma", text: Self.text, at: 0, title: "Test", author: "")
         model.stop(leaving: true)
@@ -817,7 +835,7 @@ struct LongSentenceTests {
         model.stop()
     }
 
-    /// With the phone locked nothing but the chosen voice speaks: minutes of it are queued.
+    /// With another app in front nothing but the chosen voice speaks: minutes of it are queued.
     @Test func theChosenNeuralVoiceIsQueuedMinutesAheadAndNeverReplaced() async {
         let text = Array(repeating: Self.dorian, count: 60).joined(separator: "\n\n")
         let model = readAloudModel(

@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SpeechKit
 import SpeechKitPlayback
+import UIKit
 
 /// Reads a book aloud from the reader's place, a sentence at a time, and reports the
 /// sentence and word being spoken so the page can highlight them and turn itself.
@@ -95,8 +96,8 @@ final class ReadAloudModel {
 
     /// How many sentences are queued ahead, so there is no gap between them.
     private static let lookahead = 2
-    /// How long a neural voice can read on with the screen locked. It makes its audio on the
-    /// GPU, which iOS refuses to apps in the background, so this much is made ahead while the
+    /// How long a neural voice can read on while another app is in front. It makes its audio on
+    /// the GPU, which iOS refuses to apps in the background, so this much is made ahead while the
     /// app is in front. When it runs out the voice waits for the app: another voice never
     /// takes its place.
     static let secondsAhead: Double = 15 * 60
@@ -137,13 +138,35 @@ final class ReadAloudModel {
     init(
         speaker: Speaker, session: PlaybackSession,
         voiceModelState: @escaping @MainActor () -> KokoroModel.State = { KokoroModel.shared.state },
-        neuralVoicesCanRun: Bool = VoiceModelStatus.neuralVoicesCanRun
+        neuralVoicesCanRun: Bool = VoiceModelStatus.neuralVoicesCanRun,
+        notifications: NotificationCenter = .default
     ) {
+        self.notifications = notifications
         self.speaker = speaker
         self.session = session
         self.voiceModelState = voiceModelState
         self.neuralVoicesCanRun = neuralVoicesCanRun
         speaker.requestsPreparedAhead = Self.mostAhead
+        // Sent as the device locks. Going to another app does not send it.
+        lockObserver = notifications.addObserver(
+            forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        }
+    }
+
+    isolated deinit {
+        if let lockObserver { notifications.removeObserver(lockObserver) }
+    }
+
+    @ObservationIgnored private let notifications: NotificationCenter
+    /// Stops the reading, playing or paused, when the device is locked.
+    @ObservationIgnored private var lockObserver: (any NSObjectProtocol)?
+
+    /// Keeps the screen from sleeping while a voice reads: left alone, the device would lock
+    /// itself part-way through a page, which stops the reading.
+    private func keepScreenAwake(_ awake: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = awake
     }
 
     /// False in the Simulator, where a system voice reads in place of a neural one.
@@ -183,6 +206,7 @@ final class ReadAloudModel {
         }
 
         isActive = true
+        keepScreenAwake(true)
         endedByLeaving = false
         readingID = UUID()
         session.onPlayWhenIdle = nil
@@ -236,6 +260,7 @@ final class ReadAloudModel {
         guard isActive else { return }
         endedByLeaving = leaving
         isActive = false
+        keepScreenAwake(false)
         readingID = nil
         speaker.stopsWhenARequestFails = false
         listener?.cancel()
@@ -395,6 +420,8 @@ final class ReadAloudModel {
         switch event {
         case .started(let request):
             guard let sentence = queued[request.id]?.range else { return }
+            // A tap on a word plays on from it even when the reading was paused.
+            keepScreenAwake(!speaker.isPaused)
             sentenceRange = sentence
             // A word marked by a tap stays marked until the voice reports its first word.
             move(to: sentence.lowerBound + request.startOffset)
@@ -421,8 +448,10 @@ final class ReadAloudModel {
                 offset = text.utf16.count
                 stop()
             }
-        case .paused, .resumed:
-            break
+        case .paused:
+            keepScreenAwake(false)
+        case .resumed:
+            keepScreenAwake(true)
         }
     }
 

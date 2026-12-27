@@ -32,7 +32,7 @@ struct VoiceSettingsView: View {
                     }
                     modelStatus
                 } footer: {
-                    Text("The Kokoro voices are neural voices that run on this device. They share one model (\(VoiceModelStatus.downloadSize)), downloaded the first time one is chosen. With the screen locked they read on for up to about \(Int(ReadAloudModel.secondsAhead / 60)) minutes, then wait until you open Books.")
+                    Text("The Kokoro voices are neural voices that run on this device. They share one model (\(VoiceModelStatus.downloadSize)), downloaded the first time one is chosen. While you use another app they read on for up to about \(Int(ReadAloudModel.secondsAhead / 60)) minutes, then wait until you open Books. Locking the device stops any voice.")
                 }
                 Section("Speed") {
                     SpeechRateSlider(preferences: preferences)
