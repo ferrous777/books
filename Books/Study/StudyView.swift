@@ -545,27 +545,30 @@ struct LessonView: View {
 
     private func kanjiNote(_ kanji: KanjiDetail) -> some View {
         VStack(alignment: .leading, spacing: theme.spacing.stack.tight) {
-            HStack(alignment: .firstTextBaseline, spacing: theme.spacing.stack.regular) {
-                Text(kanji.literal)
-                    .font(.system(.title, design: .serif))
-                    .foregroundStyle(theme.colors.text.primary)
-                    .environment(\.locale, Locale(identifier: "ja"))
-                Text(kanji.meanings.joined(separator: ", ")).studyText(.body.weight(.semibold))
+            VStack(alignment: .leading, spacing: theme.spacing.stack.tight) {
+                HStack(alignment: .firstTextBaseline, spacing: theme.spacing.stack.regular) {
+                    Text(kanji.literal)
+                        .font(.system(.title, design: .serif))
+                        .foregroundStyle(theme.colors.text.primary)
+                        .environment(\.locale, Locale(identifier: "ja"))
+                    Text(kanji.meanings.joined(separator: ", ")).studyText(.body.weight(.semibold))
+                }
+                if !kanji.onReadings.isEmpty {
+                    Text("On: \(kanji.onReadings.joined(separator: "、"))").studyText(.subheadline, secondary: true)
+                }
+                if !kanji.kunReadings.isEmpty {
+                    Text("Kun: \(kanji.kunReadings.joined(separator: "、"))").studyText(.subheadline, secondary: true)
+                }
+                if let facts = Self.facts(about: kanji) {
+                    Text(facts).studyText(.subheadline, secondary: true)
+                }
+                ForEach(Array(kanji.commonWords.enumerated()), id: \.offset) { _, word in
+                    Text(Self.line(for: word)).studyText(.subheadline)
+                }
             }
-            if !kanji.onReadings.isEmpty {
-                Text("On: \(kanji.onReadings.joined(separator: "、"))").studyText(.subheadline, secondary: true)
-            }
-            if !kanji.kunReadings.isEmpty {
-                Text("Kun: \(kanji.kunReadings.joined(separator: "、"))").studyText(.subheadline, secondary: true)
-            }
-            if let facts = Self.facts(about: kanji) {
-                Text(facts).studyText(.subheadline, secondary: true)
-            }
-            ForEach(Array(kanji.commonWords.enumerated()), id: \.offset) { _, word in
-                Text(Self.line(for: word)).studyText(.subheadline)
-            }
+            .accessibilityElement(children: .combine)
+            KanjiHistorySection(kanji: kanji)
         }
-        .accessibilityElement(children: .combine)
     }
 
     /// When a kanji is taught, how many strokes it has and its test level, as far as the
@@ -665,7 +668,8 @@ private struct StudyTextModifier: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
+    /// Text in study mode; see `StudyTextModifier`.
     func studyText(_ font: Font, secondary: Bool = false) -> some View {
         modifier(StudyTextModifier(font: font, secondary: secondary))
     }

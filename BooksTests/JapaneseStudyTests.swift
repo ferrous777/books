@@ -146,6 +146,34 @@ struct JapaneseDictionaryTests {
         #expect(dictionary.kanji("A") == nil)
     }
 
+    @Test func tellsWhereAKanjiComesFrom() throws {
+        let work = try #require(dictionary.kanji("働"))
+        let facts = KanjiHistoryView.facts(about: work)
+        #expect(facts.map(\.title) == ["Radical", "Parts", "Use"])
+        #expect(facts[0].detail == "人 man (no. 9)")
+        #expect(facts[1].detail.hasPrefix("亻 (人, person) + 動 (move"))
+        let origin = try #require(work.origins.first)
+        #expect(KanjiHistoryView.title(for: origin, of: work) == "Origin")
+        #expect(KanjiHistoryView.explanation(of: origin) == "One part for meaning, one for sound · Made in Japan")
+
+        // A simplified kanji is explained by the form it had. 芸 is also an old Chinese
+        // character for a herb, which is not where Japan's 芸 comes from.
+        let art = try #require(dictionary.kanji("芸"))
+        #expect(art.olderForms == ["藝"] && art.origins.map(\.character) == ["藝"])
+        #expect(KanjiHistoryView.title(for: art.origins[0], of: art) == "Origin of 藝")
+        #expect(try #require(dictionary.kanji("弁")).olderForms.count == 3)
+
+        // Nothing is made up for a kanji the sources say nothing of.
+        let bare = KanjiDetail(literal: "〇", meanings: [], onReadings: [], kunReadings: [], grade: nil, strokes: nil, jlpt: nil, commonWords: [])
+        #expect(!KanjiHistoryView.hasContent(for: bare))
+    }
+
+    @Test func mostEverydayKanjiHaveAnOrigin() {
+        let everyday = "日一国人年大十二本中長出三時行見月分後前生五間上東四今金九入学高円子外八六下来気小七山話女北午百書先名川千水半男西電校語土木聞食車何南万毎白天母火右読友左休父雨"
+        let without = everyday.filter { dictionary.kanji(String($0))?.origins.isEmpty != false }
+        #expect(without.count <= 4, "without an origin: \(without)")
+    }
+
     @Test func glossesEveryWordAndKanjiOfASentence() {
         let gloss = SentenceGloss.make(for: "吾輩は猫である。名前はまだ無い。", dictionary: dictionary)
         #expect(gloss.words.map(\.surface) == ["吾輩", "は", "猫", "で", "ある", "名前", "まだ", "無い"], "は comes twice and is listed once")
