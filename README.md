@@ -57,15 +57,19 @@ Tests use fixed books and local storage; they never touch the network or iCloud.
 
 ## The Japanese dictionary
 
-`Books/Resources/dictionary.sqlite` is read by `LanguageKitDictionary`, a library in [LanguageKit](https://github.com/ferrous777/LanguageKit) (1.4.0 or later); the app opens it read-only with `JapaneseDictionary.bundled()`. The file is built from the EDRDG's JMdict and KANJIDIC2 files by the tool in LanguageKit's [`Tools/dictionary`](https://github.com/ferrous777/LanguageKit/tree/main/Tools/dictionary), and is copied into the app as it is. To rebuild it, download `JMdict_e.gz` and `kanjidic2.xml.gz` (links below) and run, in a clone of LanguageKit:
+`Books/Resources/dictionary.sqlite` is read by `LanguageKitDictionary`, a library in [LanguageKit](https://github.com/ferrous777/LanguageKit) (1.4.0 or later); the app opens it read-only with `JapaneseDictionary.bundled()`. The file is built from the EDRDG's JMdict and KANJIDIC2 files, KanjiVG, Unihan and Wiktionary by the tool in LanguageKit's [`Tools/dictionary`](https://github.com/ferrous777/LanguageKit/tree/main/Tools/dictionary), and is copied into the app as it is. To rebuild it, download the files named here (that tool's README links to each) and run, in a clone of LanguageKit:
 
 ```sh
 cd Tools/dictionary
 cargo run --release -- --jmdict JMdict_e.gz --kanjidic kanjidic2.xml.gz \
+  --kanjivg kanjivg.xml.gz --unihan Unihan_Variants.txt \
+  --wiktionary kaikki.org-dictionary-Japanese.jsonl.gz \
+  --wiktionary kaikki.org-dictionary-Chinese.jsonl.gz \
+  --wiktionary kaikki.org-dictionary-Translingual.jsonl.gz \
   --out <path to books>/Books/Resources/dictionary.sqlite --app
 ```
 
-`--app` builds the copy for the app: it leaves out the English full-text index, which the app never searches (71.5 MB against 90.5 MB), and adds `kanji_words`, the commonest words written with each kanji. Commit the result as usual; `.gitattributes` sends it to Git LFS.
+Leaving out KanjiVG, Unihan or Wiktionary still makes a working file, but without the parts, older forms or origins of kanji; the tests notice. `--app` builds the copy for the app: it leaves out the English full-text index, which the app never searches (a fifth of the full file), and adds `kanji_words`, the commonest words written with each kanji. Commit the result as usual; `.gitattributes` sends it to Git LFS.
 
 `Books/Resources/jisx0213.tsv` maps places in JIS X 0213 to characters, for the notes in Aozora's files on characters their character set lacks. `swift tools/jisx0213/make-table.swift > Books/Resources/jisx0213.tsv` remakes it on a Mac.
 
@@ -73,6 +77,7 @@ cargo run --release -- --jmdict JMdict_e.gz --kanjidic kanjidic2.xml.gz \
 
 - Japanese books and their catalogue: [Aozora Bunko](https://www.aozora.gr.jp) (青空文庫), typed in and proofread by its volunteers.
 - Japanese dictionary: this app uses the JMdict and KANJIDIC2 dictionary files. These files are the property of the [Electronic Dictionary Research and Development Group](https://www.edrdg.org), and are used in conformance with the Group's [licence](https://www.edrdg.org/edrdg/licence.html).
+- Kanji parts: [KanjiVG](https://kanjivg.tagaini.net), copyright Ulrich Apel, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Older forms: the Unicode Han Database, under the [Unicode licence](https://www.unicode.org/license.txt). Origins: adapted and shortened from [Wiktionary](https://en.wiktionary.org), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), as extracted by [Wiktextract](https://kaikki.org).
 - Catalogue and text of other books: [Open Library](https://openlibrary.org), [Project Gutenberg](https://www.gutenberg.org) and the [Internet Archive](https://archive.org).
 
 The app shows these under About and credits, on the library screen.

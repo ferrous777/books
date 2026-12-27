@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ferrous777/LanguageKit.git",
       "state" : {
-        "revision" : "4be5390397c0afb0609e0ddc2b9dbc7b9db60312"
+        "revision" : "4f7bca10bf4f1dd4aafe0e2bc95f83481f6eaf2c"
       }
     },
     {

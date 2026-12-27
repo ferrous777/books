@@ -15,6 +15,8 @@ struct StudyView: View {
     @State private var model: StudyModel
     @State private var isRejecting = false
     @State private var rejectionNote = ""
+    /// The kanji of this sentence whose origins the reader has opened.
+    @State private var openKanji: Set<String> = []
 
     private let title: String
     private let text: String
@@ -54,6 +56,7 @@ struct StudyView: View {
                 }
         }
         .task { model.load(text: text, at: startOffset, language: language) }
+        .onChange(of: model.sentence) { openKanji = [] }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 // The reader may be back from turning Apple Intelligence on in Settings.
@@ -139,7 +142,7 @@ struct StudyView: View {
                 dictionaryNotes
             case .ready(let lesson):
                 dictionaryProblem
-                LessonView(lesson: lesson, language: model.language, gloss: model.gloss)
+                LessonView(lesson: lesson, language: model.language, gloss: model.gloss, openKanji: $openKanji)
                 rejection
             case .unavailable(let reason):
                 problem(
@@ -164,7 +167,7 @@ struct StudyView: View {
     private var dictionaryNotes: some View {
         dictionaryProblem
         if let gloss = model.gloss {
-            LessonView(lesson: nil, language: model.language, gloss: gloss)
+            LessonView(lesson: nil, language: model.language, gloss: gloss, openKanji: $openKanji)
         }
     }
 
@@ -380,6 +383,8 @@ struct LessonView: View {
     let language: TextLanguage
     /// The dictionary's notes on a Japanese sentence.
     var gloss: SentenceGloss?
+    /// The kanji whose origins are open.
+    @Binding var openKanji: Set<String>
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.spacing.stack.loose) {
@@ -567,7 +572,7 @@ struct LessonView: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            KanjiHistorySection(kanji: kanji)
+            KanjiHistorySection(kanji: kanji, openKanji: $openKanji)
         }
     }
 

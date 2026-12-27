@@ -617,7 +617,7 @@ struct LaunchAndAboutTests {
 
     @Test func theLicencesOfWhatTheAppIsBuiltWithAreInTheAppToReadOffline() throws {
         let licenses = BundledLicense.all()
-        #expect(Set(licenses.map(\.name)).isSuperset(of: ["Kokoro-82M", "kokoro-ios", "MLX Swift", "MLXUtilsLibrary", "MisakiSwift", "swift-numerics", "ZIPFoundation"]))
+        #expect(Set(licenses.map(\.name)).isSuperset(of: ["Kokoro-82M", "kokoro-ios", "MLX Swift", "MLXUtilsLibrary", "MisakiSwift", "swift-numerics", "Unicode Han Database", "ZIPFoundation"]))
         // The Kokoro inference code SpeechKit vendors is MIT, separate from the model's weights.
         let inference = try #require(licenses.first { $0.name == "kokoro-ios" }).text
         #expect(inference.contains("MIT License") && inference.contains("Copyright (c) 2025 Lassi Maksimainen") && inference.contains("Permission is hereby granted"))

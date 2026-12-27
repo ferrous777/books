@@ -4,6 +4,7 @@ import LanguageKitDictionary
 import Foundation
 import SpeechKit
 import SpeechKitPlayback
+import SwiftUI
 import Testing
 @testable import Books
 
@@ -163,9 +164,28 @@ struct JapaneseDictionaryTests {
         #expect(KanjiHistoryView.title(for: art.origins[0], of: art) == "Origin of 藝")
         #expect(try #require(dictionary.kanji("弁")).olderForms.count == 3)
 
+        // A guess is told as one, and parts that leave strokes out are not listed.
+        let learn = try #require(dictionary.kanji("学"))
+        #expect(KanjiHistoryView.explanation(of: learn.origins[0]) == "Possibly: one part for meaning, one for sound")
+        #expect(try #require(dictionary.kanji("今")).components.isEmpty)
+
         // Nothing is made up for a kanji the sources say nothing of.
         let bare = KanjiDetail(literal: "〇", meanings: [], onReadings: [], kunReadings: [], grade: nil, strokes: nil, jlpt: nil, commonWords: [])
         #expect(!KanjiHistoryView.hasContent(for: bare))
+    }
+
+    /// The notes are drawn by a new view when the lesson arrives; what was open stays open.
+    @Test func anOpenOriginStaysOpenWhenTheLessonArrives() {
+        let gloss = SentenceGloss.make(for: "働く。", dictionary: dictionary)
+        let lesson = SentenceLesson(translation: "", words: [], characters: [], grammar: [])
+        func height(_ lesson: SentenceLesson?, open: Set<String>) -> CGFloat {
+            let view = LessonView(lesson: lesson, language: .japanese, gloss: gloss, openKanji: .constant(open))
+            return UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 390, height: 10_000)).height
+        }
+        let closed = height(nil, open: [])
+        #expect(height(nil, open: ["働"]) > closed + 100)
+        #expect(height(lesson, open: ["働"]) == height(nil, open: ["働"]))
+        #expect(height(nil, open: ["学"]) == closed, "another kanji's section is not this one's")
     }
 
     @Test func mostEverydayKanjiHaveAnOrigin() {

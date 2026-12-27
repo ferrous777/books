@@ -8,19 +8,30 @@ import SwiftUIKit
 struct KanjiHistorySection: View {
     @Environment(\.theme) private var theme
     let kanji: KanjiDetail
-    @State private var isOpen = false
+    /// The kanji whose sections are open. Kept by the screen, not here: this view is made
+    /// again when the lesson arrives, and what the reader was reading must stay open.
+    @Binding var openKanji: Set<String>
+
+    private var isOpen: Binding<Bool> {
+        Binding {
+            openKanji.contains(kanji.literal)
+        } set: { open in
+            if open { openKanji.insert(kanji.literal) } else { openKanji.remove(kanji.literal) }
+        }
+    }
 
     var body: some View {
         if KanjiHistoryView.hasContent(for: kanji) {
-            DisclosureGroup(isExpanded: $isOpen) {
+            DisclosureGroup(isExpanded: isOpen) {
                 KanjiHistoryView(kanji: kanji)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, theme.spacing.stack.tight)
             } label: {
+                // Named on the heading alone, so VoiceOver reads what is inside as it is.
                 Text("Origin and parts").studyText(.subheadline.weight(.semibold))
+                    .accessibilityLabel("Origin and parts of \(kanji.literal)")
+                    .accessibilityIdentifier("study.kanjiHistory.\(kanji.literal)")
             }
-            .accessibilityLabel("Origin and parts of \(kanji.literal)")
-            .accessibilityIdentifier("study.kanjiHistory.\(kanji.literal)")
         }
     }
 }
@@ -109,7 +120,9 @@ struct KanjiHistoryView: View {
         case .loan: "Borrowed for its sound"
         case nil: nil
         }
-        let parts = [kind, origin.isMadeInJapan ? "Made in Japan" : nil].compactMap(\.self)
+        // A guess is not told as a fact.
+        let told = origin.isUncertain ? kind.map { "Possibly: \($0.prefix(1).lowercased() + $0.dropFirst())" } : kind
+        let parts = [told, origin.isMadeInJapan ? "Made in Japan" : nil].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
