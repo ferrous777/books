@@ -14,6 +14,19 @@ struct SettingsSyncTests {
         return defaults
     }
 
+    @Test func settingsChosenBeforeSyncingEndUpTheSame() {
+        let phoneDefaults = defaults("phone")
+        let padDefaults = defaults("pad")
+        phoneDefaults.set(24.0, forKey: "reader.fontSize")
+        padDefaults.set(18.0, forKey: "reader.fontSize")
+        _ = SettingsSync(defaults: phoneDefaults, sync: sync)
+        _ = SettingsSync(defaults: padDefaults, sync: sync)
+        // Opened again.
+        _ = SettingsSync(defaults: phoneDefaults, sync: sync)
+        #expect(phoneDefaults.double(forKey: "reader.fontSize") == 24)
+        #expect(padDefaults.double(forKey: "reader.fontSize") == 24)
+    }
+
     @Test func aSettingChangedOnOneDeviceReachesTheOther() {
         let phoneDefaults = defaults("phone")
         let padDefaults = defaults("pad")

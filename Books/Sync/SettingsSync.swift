@@ -74,7 +74,10 @@ final class SettingsSync {
         for key in Self.keys {
             let theirs = remote[Self.syncPrefix + key].flatMap(Self.decode)
             let ours = modified[key]
-            if let theirs, theirs.modified > (ours ?? .distantPast) {
+            // Two devices may have chosen differently before syncing began. The one that reached
+            // the store stands, or they would stay different.
+            let isTie = theirs.map { $0.modified == ours && !Self.same($0.value, known[key]) } ?? false
+            if let theirs, isTie || theirs.modified > (ours ?? .distantPast) {
                 // Noted as known first, so writing it is not taken for a change made here.
                 known[key] = theirs.value
                 modified[key] = theirs.modified

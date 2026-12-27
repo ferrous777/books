@@ -63,6 +63,134 @@ struct CloudSyncTests {
         #expect(pad.hasText(for: book))
     }
 
+    /// A book removed everywhere and opened again on the phone: its text and its record
+    /// reach the pad in either order. Text from before the removal stays away.
+    @Test(arguments: [true, false])
+    func aBookOpenedAgainArrivesInEitherOrder(textFirst: Bool) throws {
+        let pad = library(LocalCloud(server: server))
+        let imported = try ImportedBook.read(Data(ImportedLibraryTests.text.utf8), named: "Mine.txt")
+        let id = try pad.add(imported, fileName: "Mine.txt")
+        let old = try #require(server.record(kind: "text", key: id))
+        let text = folder()
+        try FileManager.default.createDirectory(at: text, withIntermediateDirectories: true)
+        let file = text.appending(path: "text")
+        try Data(imported.content.text.utf8).write(to: file)
+        pad.remove(try #require(pad.book(id: id)))
+
+        pad.received(CloudPayload(modified: old.modified, files: ["text": file]), forKey: id)
+        let later = Date().addingTimeInterval(60)
+        let record = Book(
+            id: id, title: "Mine", author: "", year: nil, coverID: nil, source: .file("Mine.txt"),
+            addedAt: later, length: imported.content.text.utf16.count, updatedAt: later, language: nil)
+        #expect(!pad.hasText(for: record), "it was removed after that copy was made")
+
+        let again = CloudPayload(modified: later, files: ["text": file])
+        keyValues.set(try JSONEncoder().encode(record), forKey: "book." + id)
+        if textFirst { pad.received(again, forKey: id) }
+        pad.mergeFromSync()
+        if !textFirst { pad.received(again, forKey: id) }
+        #expect(pad.book(id: id) != nil)
+        #expect(pad.hasText(for: record))
+    }
+
+    // MARK: - Whose library it is
+
+    @MainActor
+    private final class Phone {
+        var account: String?
+        var isOffline = false
+    }
+
+    private func owner(_ phone: Phone, defaults: UserDefaults) -> LibraryOwner {
+        LibraryOwner(defaults: defaults, retryDelay: .milliseconds(5)) {
+            if phone.isOffline { throw CKError(.networkUnavailable) }
+            return phone.account
+        }
+    }
+
+    @Test func anotherAccountGetsNothingUnlessTheReaderSaysSo() async throws {
+        let phone = Phone()
+        phone.account = "A"
+        let defaults = defaults()
+        let owner = owner(phone, defaults: defaults)
+        // One store stands for whichever account is signed in, as iCloud's does.
+        let base = LocalKeyValueSync()
+        let library = LibraryStore(
+            catalog: StubCatalog(failsDownloads: true), sync: OwnedKeyValueSync(base, owner: owner),
+            defaults: defaults, directory: folder())
+        let imported = try ImportedBook.read(Data(ImportedLibraryTests.text.utf8), named: "Mine.txt")
+        let id = try library.add(imported, fileName: "Mine.txt")
+        #expect(base.allRecords().isEmpty, "nothing goes up before the account is known")
+        await owner.check().value
+        #expect(owner.syncingAccount == "A")
+        let mine = base.allRecords()
+        #expect(mine.count == 1)
+
+        // A signs out and B signs in, whose store holds a book of their own.
+        phone.account = nil
+        await owner.check().value
+        #expect(owner.state == .signedOut)
+        mine.keys.forEach { base.remove(forKey: $0) }
+        let theirs = Book(
+            id: "theirs", title: "Theirs", author: "", year: nil, coverID: nil, source: .file("Theirs.txt"),
+            addedAt: .now, length: 1, updatedAt: .now, language: nil)
+        base.set(try JSONEncoder().encode(theirs), forKey: "book.theirs")
+        phone.account = "B"
+        await owner.check().value
+        #expect(owner.isAnothers)
+        base.onExternalChange?()
+        library.mergeFromSync()
+        #expect(Array(base.allRecords().keys) == ["book.theirs"])
+        #expect(library.books.map(\.id) == [id])
+
+        // Opened again it is the same, and A coming back syncs again.
+        let reopened = self.owner(phone, defaults: defaults)
+        await reopened.check().value
+        #expect(reopened.isAnothers)
+        base.remove(forKey: "book.theirs")
+        phone.account = "A"
+        await owner.check().value
+        #expect(base.allRecords().keys == mine.keys)
+
+        // Straight to B, who takes the library on.
+        phone.account = "B"
+        await owner.check().value
+        base.remove(forKey: mine.keys.first ?? "")
+        owner.adopt()
+        #expect(owner.syncingAccount == "B")
+        #expect(base.allRecords().keys == mine.keys)
+    }
+
+    @Test func nothingSyncsUntilICloudCanSayWhoIsSignedIn() async {
+        let phone = Phone()
+        phone.account = "A"
+        phone.isOffline = true
+        let owner = owner(phone, defaults: defaults())
+        let check = owner.check()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(owner.state == .unknown)
+        phone.isOffline = false
+        await check.value
+        #expect(owner.syncingAccount == "A")
+    }
+
+    /// Under another account CloudKit is never started, and changes wait for the library's own.
+    @Test func changesWaitWhileCloudKitIsNotRunning() async {
+        let phone = Phone()
+        phone.account = "B"
+        let defaults = defaults()
+        defaults.set("A", forKey: "sync.owner")
+        let owner = owner(phone, defaults: defaults)
+        let folder = folder()
+        let cloud = CloudKitSync(owner: owner, folder: folder)
+        cloud.start()
+        await owner.check().value
+        cloud.changed(kind: "lesson", key: "emma.1")
+        cloud.changed(kind: "text", key: "mine")
+        cloud.deleted(kind: "text", key: "mine")
+        #expect(CloudKitSync(owner: owner, folder: folder).waiting == ["lesson.emma.1": false, "text.mine": true])
+    }
+
     @Test func booksAlreadyInTheLibraryGoUpWhenSyncingBegins() throws {
         let directory = folder()
         let phoneDefaults = defaults()
