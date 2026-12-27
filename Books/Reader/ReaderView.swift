@@ -159,8 +159,10 @@ struct ReaderView: View {
                     ruby: model.ruby(onPage: page),
                     style: style,
                     color: theme.colors.text.primary,
-                    highlight: model.range(highlight, onPage: page),
+                    highlight: isReadingAloud ? nil : model.range(model.cursor, onPage: page),
+                    spokenSentence: model.range(readAloud.sentenceRange(in: book.id), onPage: page),
                     spokenWord: model.range(readAloud.wordRange(in: book.id), onPage: page),
+                    hasSpokenWord: readAloud.wordRange(in: book.id) != nil,
                     highlightColor: theme.colors.feedback.danger.onSurface,
                     marks: marks.highlights(in: book.id).compactMap { model.range($0.range, onPage: page) },
                     markColor: theme.colors.feedback.warning.onSurface)
@@ -201,12 +203,6 @@ struct ReaderView: View {
         )
         .clipped()
         .accessibilityIdentifier("reader.pages")
-    }
-
-    /// What is marked with a band of colour: the sentence being read aloud, or else the
-    /// word the cursor is on.
-    private var highlight: Range<Int>? {
-        isReadingAloud ? readAloud.sentenceRange(in: book.id) : model.cursor
     }
 
     /// How this book's pages are set: Japanese books in their own way, with the reader's
