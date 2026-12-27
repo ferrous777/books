@@ -323,8 +323,9 @@ extension LibraryStore: CloudParticipant {
     /// or after it, through the key-value store; either way the reader opens the book once
     /// both are here.
     func received(_ payload: CloudPayload, forKey key: String) {
-        guard records[key]?.isDeleted != true,
-              !FileManager.default.fileExists(atPath: textURL(for: key).path),
+        // A copy newer than the removal is the book opened again, whose record is on its way.
+        if let ours = records[key], ours.isDeleted, payload.modified <= ours.updatedAt { return }
+        guard !FileManager.default.fileExists(atPath: textURL(for: key).path),
               let textURL = payload.files["text"],
               let text = try? String(contentsOf: textURL, encoding: .utf8) else { return }
         let ruby = payload.files["ruby"]

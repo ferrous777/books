@@ -643,8 +643,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/ferrous777/SpeechKit.git";
 			requirement = {
-				kind = revision;
-				revision = d0bb7545ff5adbde674c7cfcd16f900f8f1205b3;
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.6.0;
 			};
 		};
 		B00C5A0000000000000000C1 /* XCRemoteSwiftPackageReference "AIKit" */ = {

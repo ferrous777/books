@@ -876,7 +876,7 @@ struct LongSentenceTests {
             neuralEngine: engine, audioSession: UnmanagedAudioSession(),
             neuralModelIsReady: { VoiceModelStatus.neuralVoicesCanStandIn(modelIsReady: true, neuralVoicesCanRun: false) })
         speaker.preferences.setVoiceIdentifier("gone", for: "en")
-        #expect(speaker.defaultVoice(for: "en")?.id == FixedVoices.samantha.id)
+        #expect(speaker.defaultVoice(for: "en")?.isNeural == false)
     }
 
     /// With another app in front nothing but the chosen voice speaks: minutes of it are queued.

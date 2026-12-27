@@ -6,6 +6,8 @@ struct LibraryView: View {
     @Environment(\.theme) private var theme
     @Environment(LibraryStore.self) private var library
     @Environment(MarkStore.self) private var marks
+    @Environment(LibraryOwner.self) private var owner: LibraryOwner?
+    @State private var isHandingOver = false
     @Binding var selection: Book.ID?
     @State private var isSearching = false
     @State private var isTraining = false
@@ -26,6 +28,25 @@ struct LibraryView: View {
                             .foregroundStyle(theme.colors.feedback.danger.onSurface)
                     }
                     .accessibilityIdentifier("library.syncFull")
+                }
+            }
+            if let owner, owner.isAnothers {
+                Section {
+                    Label {
+                        Text("This library belongs to a different Apple Account, so it isn't syncing. It syncs again when that account is signed in.")
+                            .textStyle(.caption, color: .secondary)
+                    } icon: {
+                        Image(systemName: "person.icloud")
+                    }
+                    Button("Sync with this account instead") { isHandingOver = true }
+                }
+                .accessibilityIdentifier("library.anotherAccount")
+                .confirmationDialog(
+                    "Sync this library with the Apple Account signed in now?", isPresented: $isHandingOver, titleVisibility: .visible
+                ) {
+                    Button("Sync with this account") { owner.adopt() }
+                } message: {
+                    Text("The books, marks, notes and lessons on this device are added to that account's iCloud, and its own come to this device.")
                 }
             }
             ForEach(library.books) { book in

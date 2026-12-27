@@ -1,3 +1,4 @@
+import CloudKit
 import SpeechKit
 import SpeechKitPlayback
 import SwiftUI
@@ -17,6 +18,7 @@ struct BooksApp: App {
                 .environment(services.training)
                 .environment(services.marks)
                 .environment(services.stats)
+                .environment(services.owner)
                 .environment(\.bookCatalog, services.catalog)
                 .environment(\.lessonStore, services.lessons)
                 // Settings that are remembered between launches: text size, furigana, vertical
@@ -43,6 +45,8 @@ struct Services {
     /// Carries books' text from files, statistics, training and lessons to the user's other devices.
     let cloud: any CloudSync
     let lessonSync: LessonSync?
+    /// Whose library this is. `nil` in tests, which have no iCloud.
+    let owner: LibraryOwner?
 
     /// Tests run against fixed books and throwaway storage, never the network or iCloud.
     static func make() -> Services {
@@ -54,16 +58,21 @@ struct Services {
             let speaker = Speaker(
                 audioSession: LongFormAudioSession(),
                 neuralModelIsReady: { VoiceModelStatus.neuralVoicesCanStandIn(modelIsReady: KokoroModel.shared.isReady) })
-            let cloud = CloudKitSync()
+            // Nothing syncs until the account signed in is known to be the library's own.
+            let owner = LibraryOwner()
+            let keyValues = {
+                OwnedKeyValueSync(CloudKeyValueSync(onAccountChange: { owner.accountMayHaveChanged() }), owner: owner)
+            }
+            let cloud = CloudKitSync(owner: owner)
             let lessonSync = LessonSync(cloud: cloud)
             let services = Services(
                 catalog: catalog,
-                library: LibraryStore(catalog: catalog, sync: CloudKeyValueSync(), cloud: cloud),
+                library: LibraryStore(catalog: catalog, sync: keyValues(), cloud: cloud),
                 readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)),
                 training: TrainingStore(cloud: cloud),
                 lessons: lessonSync.store,
                 // Its own listener on the same iCloud store as the library's.
-                marks: MarkStore(sync: CloudKeyValueSync()),
+                marks: MarkStore(sync: keyValues()),
                 // The widget reads its figures from the app group's defaults, and is redrawn
                 // when a stretch of reading ends.
                 stats: ReadingStatsStore(
@@ -74,10 +83,19 @@ struct Services {
                 },
                 settings: .standard,
                 // Its own listener on the same iCloud store as the library's.
-                settingsSync: SettingsSync(defaults: .standard, sync: CloudKeyValueSync()),
-                cloud: cloud, lessonSync: lessonSync)
+                settingsSync: SettingsSync(defaults: .standard, sync: keyValues()),
+                cloud: cloud, lessonSync: lessonSync, owner: owner)
             // Every store has registered: what arrives now has somewhere to go.
             cloud.start()
+            let center = NotificationCenter.default
+            // These last as long as the app does, so they are never removed.
+            _ = center.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { owner.accountMayHaveChanged() }
+            }
+            _ = center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { _ = owner.check() }
+            }
+            owner.check()
             return services
         }
 
@@ -102,6 +120,6 @@ struct Services {
             stats: ReadingStatsStore(defaults: defaults),
             settings: defaults,
             settingsSync: SettingsSync(defaults: defaults, sync: LocalKeyValueSync()),
-            cloud: NoCloudSync(), lessonSync: nil)
+            cloud: NoCloudSync(), lessonSync: nil, owner: nil)
     }
 }
