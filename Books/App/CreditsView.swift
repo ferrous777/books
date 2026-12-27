@@ -62,7 +62,7 @@ struct CreditsView: View {
                 }
                 Section {
                     credit(
-                        "Kokoro", "The neural voices for reading aloud are Kokoro-82M, used under the Apache 2.0 licence, run by kokoro-ios, used under the MIT licence. Both texts are under Licences.",
+                        "Kokoro", "The neural voices for reading aloud are Kokoro-82M, converted for Core ML by FluidInference, both used under the Apache 2.0 licence. Their English word timing is adapted from kokoro-ios, used under the MIT licence. The texts are under Licences.",
                         link: "https://huggingface.co/hexgrad/Kokoro-82M")
                     NavigationLink("Licences") { LicenseListView() }
                         .accessibilityIdentifier("credits.licences")
@@ -125,7 +125,7 @@ struct CreditsView: View {
 
 /// A licence text bundled with the app, so it can be read without a connection.
 struct BundledLicense: Identifiable, Equatable {
-    /// The project the licence covers, such as "MLX Swift".
+    /// The project the licence covers, such as "MisakiSwift".
     var name: String
     var url: URL
     var id: String { name }
