@@ -23,7 +23,10 @@ struct RootView: View {
             }
         }
         .onAppear {
-            if openBookID == nil { openBookID = lastBookID }
+            // A book removed since, here or on another device, would leave an iPhone on an
+            // empty reader instead of the library.
+            let last = openBookID ?? lastBookID
+            openBookID = library.book(id: last) == nil ? nil : last
         }
         // Closing a book forgets it too, so a reader who went back to the library finds the
         // library next time.
