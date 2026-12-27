@@ -19,6 +19,9 @@ struct BooksApp: App {
                 .environment(services.stats)
                 .environment(\.bookCatalog, services.catalog)
                 .environment(\.lessonStore, services.lessons)
+                // Settings that are remembered between launches: text size, furigana, vertical
+                // writing, reading aloud, the last book opened.
+                .defaultAppStorage(services.settings)
                 .theme(.washi)
         }
     }
@@ -33,6 +36,13 @@ struct Services {
     let lessons: LessonStore
     let marks: MarkStore
     let stats: ReadingStatsStore
+    /// Where the reading settings are kept.
+    let settings: UserDefaults
+    /// Carries the reading settings to the user's other devices.
+    let settingsSync: SettingsSync
+    /// Carries books' text from files, statistics, training and lessons to the user's other devices.
+    let cloud: any CloudSync
+    let lessonSync: LessonSync?
 
     /// Tests run against fixed books and throwaway storage, never the network or iCloud.
     static func make() -> Services {
@@ -42,25 +52,32 @@ struct Services {
             let catalog = LibraryCatalog()
             // Long-form audio, so reading carries on with the screen locked.
             let speaker = Speaker(audioSession: LongFormAudioSession())
-            return Services(
+            let cloud = CloudKitSync()
+            let lessonSync = LessonSync(cloud: cloud)
+            let services = Services(
                 catalog: catalog,
-                library: LibraryStore(catalog: catalog, sync: CloudKeyValueSync()),
+                library: LibraryStore(catalog: catalog, sync: CloudKeyValueSync(), cloud: cloud),
                 readAloud: ReadAloudModel(speaker: speaker, session: PlaybackSession(speaker: speaker)),
-                training: TrainingStore(),
-                lessons: LessonStore(),
+                training: TrainingStore(cloud: cloud),
+                lessons: lessonSync.store,
                 // Its own listener on the same iCloud store as the library's.
                 marks: MarkStore(sync: CloudKeyValueSync()),
                 // The widget reads its figures from the app group's defaults, and is redrawn
                 // when a stretch of reading ends.
-                stats: ReadingStatsStore(shared: UserDefaults(suiteName: ReadingSnapshot.appGroup)) {
+                stats: ReadingStatsStore(shared: UserDefaults(suiteName: ReadingSnapshot.appGroup), cloud: cloud) {
                     WidgetCenter.shared.reloadTimelines(ofKind: ReadingSnapshot.widgetKind)
-                })
+                },
+                settings: .standard,
+                // Its own listener on the same iCloud store as the library's.
+                settingsSync: SettingsSync(defaults: .standard, sync: CloudKeyValueSync()),
+                cloud: cloud, lessonSync: lessonSync)
+            // Every store has registered: what arrives now has somewhere to go.
+            cloud.start()
+            return services
         }
 
-        // Reading settings live in the standard defaults; start each test run from the defaults.
-        for key in ["reader.fontSize", "reader.furigana", "reader.vertical", "focus.wordsPerMinute", "focus.phraseLength"] {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
+        // Tests keep their settings in throwaway defaults too, so a test run leaves the
+        // reader's own text size, furigana and the rest as they were.
         let suite = "books.testing"
         UserDefaults.standard.removePersistentDomain(forName: suite)
         let directory = URL.temporaryDirectory.appending(path: "books.testing")
@@ -77,6 +94,9 @@ struct Services {
             training: TrainingStore(defaults: defaults),
             lessons: LessonStore(directory: directory.appending(path: "StudyLessons")),
             marks: MarkStore(sync: LocalKeyValueSync(), defaults: defaults),
-            stats: ReadingStatsStore(defaults: defaults))
+            stats: ReadingStatsStore(defaults: defaults),
+            settings: defaults,
+            settingsSync: SettingsSync(defaults: defaults, sync: LocalKeyValueSync()),
+            cloud: NoCloudSync(), lessonSync: nil)
     }
 }

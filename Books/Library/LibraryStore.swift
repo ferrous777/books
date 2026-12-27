@@ -2,7 +2,9 @@ import Foundation
 import Observation
 
 /// The user's books: what is in the library, where each one is saved, and how far
-/// the reader has got. Records sync between devices; book text stays on each device.
+/// the reader has got. Records sync between devices through iCloud's key-value store. The
+/// text of a book from a file of the reader's own syncs through CloudKit; a book from a
+/// catalogue is downloaded again on each device.
 @MainActor
 @Observable
 final class LibraryStore {
@@ -29,6 +31,7 @@ final class LibraryStore {
 
     @ObservationIgnored private let catalog: any BookCatalog
     @ObservationIgnored private let sync: any KeyValueSync
+    @ObservationIgnored private let cloud: any CloudSync
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private let now: () -> Date
@@ -39,12 +42,14 @@ final class LibraryStore {
     init(
         catalog: any BookCatalog,
         sync: any KeyValueSync,
+        cloud: any CloudSync = NoCloudSync(),
         defaults: UserDefaults = .standard,
         directory: URL = URL.applicationSupportDirectory.appending(path: "Books"),
         now: @escaping () -> Date = Date.init
     ) {
         self.catalog = catalog
         self.sync = sync
+        self.cloud = cloud
         self.defaults = defaults
         self.directory = directory
         self.now = now
@@ -57,6 +62,7 @@ final class LibraryStore {
         sync.onExternalChange = { [weak self] in self?.mergeFromSync() }
         sync.onQuotaExceeded = { [weak self] in self?.syncIsFull = true }
         mergeFromSync()
+        cloud.register(self, kind: Self.textKind)
     }
 
     func contains(_ entry: CatalogEntry) -> Bool {
@@ -102,12 +108,14 @@ final class LibraryStore {
     ///
     /// The id comes from the text, so the same file opened on another device is the same
     /// book: its record, place and marks sync, and opening the file there supplies the
-    /// text, which is never uploaded. Opening a file already in the library changes nothing
-    /// but to put its text back if it was missing.
+    /// text, which goes up to iCloud so the reader's other devices have it too. Opening a
+    /// file already in the library changes nothing but to put its text back if it was missing.
     @discardableResult
     func add(_ imported: ImportedBook, fileName: String) throws -> Book.ID {
         let id = imported.id
         try save(imported.content, for: id)
+        // Sent once the book's record is in place, which says it is a book from a file.
+        defer { cloud.changed(kind: Self.textKind, key: id) }
         let length = imported.content.text.utf16.count
         if var existing = book(id: id) {
             if existing.length != length {
@@ -135,6 +143,9 @@ final class LibraryStore {
         record.updatedAt = now()
         store(record)
         removeFiles(for: book.id)
+        if book.source.isFile {
+            cloud.deleted(kind: Self.textKind, key: book.id)
+        }
     }
 
     /// Saves the reader's place in a book.
@@ -234,7 +245,10 @@ final class LibraryStore {
         for (id, theirs) in remoteByID where (records[id]?.updatedAt ?? .distantPast) < theirs.updatedAt {
             // Saved text belongs to one source: positions in another edition do not match it.
             // A file's id is made from its text: whatever each device's copy was called, it is the same text.
-            let sameText = records[id]?.source == theirs.source || (records[id]?.source.isFile == true && theirs.source.isFile)
+            // A file book's text may come through CloudKit before its record does: with no
+            // record here yet, that text is the book's.
+            let ourSource = records[id]?.source
+            let sameText = ourSource == theirs.source || ((ourSource?.isFile ?? true) && theirs.source.isFile)
             if theirs.isDeleted || !sameText {
                 removeFiles(for: id)
             }
@@ -277,4 +291,48 @@ final class LibraryStore {
         }
         return !expired.isEmpty
     }
+}
+
+// MARK: - The text of books from files
+
+extension LibraryStore: CloudParticipant {
+    static let textKind = "text"
+
+    /// A book from a file whose text is on this device. Books from a catalogue are left out:
+    /// each device downloads its own copy.
+    private func fileBookWithText(_ id: String) -> Book? {
+        guard let book = book(id: id), book.source.isFile, hasText(for: book) else { return nil }
+        return book
+    }
+
+    func cloudKeys() -> [String] {
+        records.keys.filter { fileBookWithText($0) != nil }
+    }
+
+    func cloudPayload(forKey key: String) -> CloudPayload? {
+        guard let book = fileBookWithText(key) else { return nil }
+        var files = ["text": textURL(for: key)]
+        if FileManager.default.fileExists(atPath: rubyURL(for: key).path) {
+            files["ruby"] = rubyURL(for: key)
+        }
+        // A file book's id is made from its text, so its text never changes.
+        return CloudPayload(modified: book.addedAt, files: files)
+    }
+
+    /// The text of a book opened from a file on another device. Its record may come before
+    /// or after it, through the key-value store; either way the reader opens the book once
+    /// both are here.
+    func received(_ payload: CloudPayload, forKey key: String) {
+        guard records[key]?.isDeleted != true,
+              !FileManager.default.fileExists(atPath: textURL(for: key).path),
+              let textURL = payload.files["text"],
+              let text = try? String(contentsOf: textURL, encoding: .utf8) else { return }
+        let ruby = payload.files["ruby"]
+            .flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONDecoder().decode([RubySpan].self, from: $0) } ?? []
+        try? save(BookContent(text: text, ruby: ruby), for: key)
+    }
+
+    /// Removing the book removes its text, through the library's own records.
+    func removed(key: String) {}
 }

@@ -55,25 +55,35 @@ struct TrainingRecord: Codable, Equatable, Identifiable, Sendable {
     var span: Int?
 }
 
-/// The history of finished exercises, and the figures drawn from it.
+/// The history of finished exercises, and the figures drawn from it. Each session syncs to
+/// the reader's other devices.
 @MainActor
 @Observable
 final class TrainingStore {
     private(set) var records: [TrainingRecord] = []
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let cloud: any CloudSync
     private static let key = "training.records"
+    static let cloudKind = "training"
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, cloud: any CloudSync = NoCloudSync()) {
         self.defaults = defaults
+        self.cloud = cloud
         if let data = defaults.data(forKey: Self.key),
            let saved = try? JSONDecoder().decode([TrainingRecord].self, from: data) {
             records = saved
         }
+        cloud.register(self, kind: Self.cloudKind)
     }
 
     func add(_ record: TrainingRecord) {
-        records.append(record)
+        insert(record)
+        save()
+        cloud.changed(kind: Self.cloudKind, key: record.id.uuidString)
+    }
+
+    private func save() {
         defaults.set(try? JSONEncoder().encode(records), forKey: Self.key)
     }
 
@@ -130,5 +140,41 @@ final class TrainingStore {
             day = previous
         }
         return count
+    }
+}
+
+// MARK: - Sync
+
+extension TrainingStore: CloudParticipant {
+    func cloudKeys() -> [String] {
+        records.map(\.id.uuidString)
+    }
+
+    func cloudPayload(forKey key: String) -> CloudPayload? {
+        guard let record = records.first(where: { $0.id.uuidString == key }),
+              let data = try? JSONEncoder().encode(record) else { return nil }
+        return CloudPayload(modified: record.date, data: data)
+    }
+
+    /// A session finished on another device, put in its place by date. Sessions never change,
+    /// so one already here is kept.
+    func received(_ payload: CloudPayload, forKey key: String) {
+        guard let data = payload.data,
+              let record = try? JSONDecoder().decode(TrainingRecord.self, from: data),
+              !records.contains(where: { $0.id == record.id }) else { return }
+        insert(record)
+        save()
+    }
+
+    /// Puts a session in its place by date, as sessions from two devices may arrive out of order.
+    private func insert(_ record: TrainingRecord) {
+        let index = records.firstIndex { $0.date > record.date } ?? records.endIndex
+        records.insert(record, at: index)
+    }
+
+    func removed(key: String) {
+        guard let index = records.firstIndex(where: { $0.id.uuidString == key }) else { return }
+        records.remove(at: index)
+        save()
     }
 }

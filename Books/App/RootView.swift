@@ -5,6 +5,9 @@ import SwiftUIKit
 struct RootView: View {
     @Environment(LibraryStore.self) private var library
     @SceneStorage("openBook") private var openBookID: String?
+    /// The book last opened in any window. A window's own book is forgotten when the app is
+    /// closed from the app switcher; this one is not, so the app opens where it was left.
+    @AppStorage("reader.lastBook") private var lastBookID: String?
 
     var body: some View {
         NavigationSplitView {
@@ -19,5 +22,11 @@ struct RootView: View {
                     description: Text("Pick a book from the library to start reading."))
             }
         }
+        .onAppear {
+            if openBookID == nil { openBookID = lastBookID }
+        }
+        // Closing a book forgets it too, so a reader who went back to the library finds the
+        // library next time.
+        .onChange(of: openBookID) { _, id in lastBookID = id }
     }
 }

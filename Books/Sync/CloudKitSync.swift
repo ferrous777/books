@@ -1,0 +1,224 @@
+import CloudKit
+import Foundation
+import os
+
+/// Syncs through the private CloudKit database of the Apple Account signed in on the
+/// device: books' text from the reader's own files, reading statistics, training
+/// sessions and lessons. No sign-in of its own; without an iCloud account it does nothing,
+/// and everything stays on the device.
+///
+/// Everything is an `Item` record in one zone, named `kind.key`, with a `modified` date, a
+/// `data` field and a `file.<name>` asset for each file.
+@MainActor
+final class CloudKitSync: CloudSync, CKSyncEngineDelegate {
+    static let containerIdentifier = "iCloud.com.psion.books"
+    private static let recordType = "Item"
+    private let zoneID = CKRecordZone.ID(zoneName: "Books")
+    private let logger = Logger(subsystem: "com.psion.books", category: "CloudKitSync")
+
+    private let container: CKContainer
+    private let folder: URL
+    private var engine: CKSyncEngine?
+    private var participants: [String: any CloudParticipant] = [:]
+    /// The server's fields of each record last seen, so a save changes that record rather
+    /// than clashing with it.
+    private var systemFields: [String: Data]
+
+    init(folder: URL = URL.applicationSupportDirectory.appending(path: "CloudSync")) {
+        container = CKContainer(identifier: Self.containerIdentifier)
+        self.folder = folder
+        systemFields = (try? Data(contentsOf: folder.appending(path: "systemFields.plist")))
+            .flatMap { try? PropertyListDecoder().decode([String: Data].self, from: $0) } ?? [:]
+    }
+
+    /// Starts syncing. Called once every store has registered, so nothing that arrives
+    /// finds no one to take it.
+    func start() {
+        let saved = (try? Data(contentsOf: stateURL))
+            .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
+        let engine = CKSyncEngine(CKSyncEngine.Configuration(
+            database: container.privateCloudDatabase, stateSerialization: saved, delegate: self))
+        self.engine = engine
+        if saved == nil {
+            // The first sync on this device: make the zone, and send up all there is.
+            engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+            queueEverything()
+        }
+    }
+
+    // MARK: - CloudSync
+
+    func register(_ participant: any CloudParticipant, kind: String) {
+        participants[kind] = participant
+    }
+
+    func changed(kind: String, key: String) {
+        engine?.state.add(pendingRecordZoneChanges: [.saveRecord(recordID(kind: kind, key: key))])
+    }
+
+    func deleted(kind: String, key: String) {
+        engine?.state.add(pendingRecordZoneChanges: [.deleteRecord(recordID(kind: kind, key: key))])
+    }
+
+    // MARK: - CKSyncEngineDelegate
+
+    func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        switch event {
+        case .stateUpdate(let update):
+            save(update.stateSerialization)
+        case .accountChange(let change):
+            switch change.changeType {
+            case .signIn:
+                syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+                queueEverything()
+            case .signOut, .switchAccounts:
+                // What was saved belonged to the other account.
+                systemFields = [:]
+                saveSystemFields()
+            @unknown default:
+                break
+            }
+        case .fetchedDatabaseChanges(let changes):
+            // The reader removed the app's iCloud data in Settings: send everything up again.
+            if changes.deletions.contains(where: { $0.zoneID == zoneID }) {
+                systemFields = [:]
+                saveSystemFields()
+                syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+                queueEverything()
+            }
+        case .fetchedRecordZoneChanges(let changes):
+            for modification in changes.modifications {
+                take(modification.record)
+            }
+            for deletion in changes.deletions {
+                systemFields[deletion.recordID.recordName] = nil
+                guard let (kind, key) = Self.parse(deletion.recordID.recordName) else { continue }
+                participants[kind]?.removed(key: key)
+            }
+            saveSystemFields()
+        case .sentRecordZoneChanges(let sent):
+            for record in sent.savedRecords {
+                remember(record)
+            }
+            for id in sent.deletedRecordIDs {
+                systemFields[id.recordName] = nil
+            }
+            for failure in sent.failedRecordSaves {
+                handle(failure, syncEngine: syncEngine)
+            }
+            saveSystemFields()
+        default:
+            break
+        }
+    }
+
+    func nextRecordZoneChangeBatch(
+        _ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine
+    ) async -> CKSyncEngine.RecordZoneChangeBatch? {
+        let pending = syncEngine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
+        return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { id in
+            await self.record(for: id)
+        }
+    }
+
+    // MARK: - Records
+
+    private func recordID(kind: String, key: String) -> CKRecord.ID {
+        CKRecord.ID(recordName: "\(kind).\(key)", zoneID: zoneID)
+    }
+
+    /// A record name's kind and key. Keys may have dots in them; kinds do not.
+    private static func parse(_ recordName: String) -> (kind: String, key: String)? {
+        guard let dot = recordName.firstIndex(of: ".") else { return nil }
+        return (String(recordName[..<dot]), String(recordName[recordName.index(after: dot)...]))
+    }
+
+    /// The record to send up for an id, built on the server's last copy where there is one.
+    /// `nil` when its participant no longer holds anything there, which drops the change.
+    private func record(for id: CKRecord.ID) -> CKRecord? {
+        guard let (kind, key) = Self.parse(id.recordName),
+              let payload = participants[kind]?.cloudPayload(forKey: key) else { return nil }
+        let record = systemFields[id.recordName]
+            .flatMap { try? NSKeyedUnarchiver(forReadingFrom: $0) }
+            .flatMap { coder -> CKRecord? in
+                coder.requiresSecureCoding = true
+                defer { coder.finishDecoding() }
+                return CKRecord(coder: coder)
+            } ?? CKRecord(recordType: Self.recordType, recordID: id)
+        record["modified"] = payload.modified
+        record["data"] = payload.data
+        for (name, url) in payload.files {
+            record["file.\(name)"] = CKAsset(fileURL: url)
+        }
+        return record
+    }
+
+    /// Hands a record from the server to its participant.
+    private func take(_ record: CKRecord) {
+        remember(record)
+        guard let (kind, key) = Self.parse(record.recordID.recordName),
+              let modified = record["modified"] as? Date else { return }
+        var files: [String: URL] = [:]
+        for name in record.allKeys() where name.hasPrefix("file.") {
+            if let url = (record[name] as? CKAsset)?.fileURL {
+                files[String(name.dropFirst("file.".count))] = url
+            }
+        }
+        let payload = CloudPayload(modified: modified, data: record["data"] as? Data, files: files)
+        participants[kind]?.received(payload, forKey: key)
+    }
+
+    private func handle(_ failure: CKSyncEngine.Event.SentRecordZoneChanges.FailedRecordSave, syncEngine: CKSyncEngine) {
+        let id = failure.record.recordID
+        switch failure.error.code {
+        case .serverRecordChanged:
+            // Another device saved first. Take its copy in, which keeps whichever is newer,
+            // and send ours again on top of it if ours is.
+            if let server = failure.error.serverRecord {
+                take(server)
+            }
+            syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
+        case .zoneNotFound:
+            systemFields[id.recordName] = nil
+            syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+            syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
+        case .unknownItem:
+            // The server forgot the record: save it afresh.
+            systemFields[id.recordName] = nil
+            syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(id)])
+        default:
+            // Network trouble and the like are retried by the engine.
+            logger.error("Could not save \(id.recordName, privacy: .public): \(failure.error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func queueEverything() {
+        for (kind, participant) in participants {
+            let ids = participant.cloudKeys().map { recordID(kind: kind, key: $0) }
+            engine?.state.add(pendingRecordZoneChanges: ids.map { .saveRecord($0) })
+        }
+    }
+
+    // MARK: - Saving
+
+    private var stateURL: URL { folder.appending(path: "state.json") }
+
+    private func remember(_ record: CKRecord) {
+        let coder = NSKeyedArchiver(requiringSecureCoding: true)
+        record.encodeSystemFields(with: coder)
+        coder.finishEncoding()
+        systemFields[record.recordID.recordName] = coder.encodedData
+    }
+
+    private func save(_ state: CKSyncEngine.State.Serialization) {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: stateURL, options: .atomic)
+    }
+
+    private func saveSystemFields() {
+        guard let data = try? PropertyListEncoder().encode(systemFields) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: folder.appending(path: "systemFields.plist"), options: .atomic)
+    }
+}
