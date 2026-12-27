@@ -67,7 +67,7 @@ struct VoiceSettingsView: View {
     /// Says which voice reads when the chosen one has been removed from the device.
     private var missingVoiceNote: String? {
         guard let id = preferences.voiceIdentifier(for: language), catalog.voice(id: id) == nil else { return nil }
-        let best = catalog.bestInstalledVoice(for: language, neuralModelIsReady: model.isReady)
+        let best = catalog.bestInstalledVoice(for: language, neuralModelIsReady: VoiceModelStatus.neuralVoicesCanStandIn(modelIsReady: model.isReady))
         return "The voice you chose is no longer on this device. "
             + (best.map { "\(VoicePicker.label(for: $0)) reads until you choose another." } ?? "Choose another.")
     }

@@ -65,6 +65,11 @@ extension VoiceModelStatus {
         #endif
     }
 
+    /// Whether a neural voice may take the place of a chosen voice that is gone.
+    static func neuralVoicesCanStandIn(modelIsReady: Bool, neuralVoicesCanRun: Bool = neuralVoicesCanRun) -> Bool {
+        neuralVoicesCanRun && modelIsReady
+    }
+
     /// The best installed system voice, where neural voices cannot run and the saved voice is
     /// neural. `nil` everywhere else, which lets the saved voice speak.
     @MainActor

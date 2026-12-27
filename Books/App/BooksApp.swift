@@ -51,7 +51,9 @@ struct Services {
         guard underTest else {
             let catalog = LibraryCatalog()
             // Long-form audio, so reading carries on while another app is in front.
-            let speaker = Speaker(audioSession: LongFormAudioSession())
+            let speaker = Speaker(
+                audioSession: LongFormAudioSession(),
+                neuralModelIsReady: { VoiceModelStatus.neuralVoicesCanStandIn(modelIsReady: KokoroModel.shared.isReady) })
             let cloud = CloudKitSync()
             let lessonSync = LessonSync(cloud: cloud)
             let services = Services(
