@@ -83,6 +83,21 @@ struct PageTextViewTests {
         #expect(layers(view).allSatisfy { $0.animation(forKey: "opacity") != nil }, "the new line fades in")
     }
 
+    @Test func thePageIsSetInTheHighlightColourOnlyWhileReadingAloud() throws {
+        let view = PageTextUIView(frame: CGRect(origin: .zero, size: Self.size))
+        view.layoutIfNeeded()
+        view.show(Self.english, marks: .init(highlight: 0..<3))
+        #expect(view.inkView.page == nil && view.inkView.isHidden)
+
+        view.show(Self.english, marks: Self.spoken(4..<9))
+        #expect(view.inkView.page != nil && !view.inkView.isHidden)
+        view.show(Self.english, marks: .init(sentence: 0..<20))
+        #expect(view.inkView.page != nil, "kept between words")
+
+        view.show(Self.english, marks: .init())
+        #expect(view.inkView.page == nil && view.inkView.isHidden, "let go when reading stops")
+    }
+
     @Test func aNewLayoutPutsTheMarkInPlace() throws {
         let (view, first, _) = try markedPage()
         view.show(Self.english, marks: Self.spoken(first[1]))

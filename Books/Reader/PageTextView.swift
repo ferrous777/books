@@ -52,7 +52,8 @@ struct PageTextView: UIViewRepresentable {
 /// 3. a soft marker behind the spoken word;
 /// 4. the text, typeset and drawn once;
 /// 5. the same text in the highlight colour and a little bolder, seen only through the
-///    marker's shape, so the word is inked as the marker reaches it;
+///    marker's shape, so the word is inked as the marker reaches it. It is set only
+///    while reading aloud;
 /// 6. an underline that trails the marker, except in Japanese, where it would run into
 ///    the furigana of the next line.
 ///
@@ -88,7 +89,7 @@ final class PageTextUIView: UIView {
     let tintLayer = CAShapeLayer()
     let markerLayer = CAShapeLayer()
     private let textView = TypesetTextView()
-    private let inkView = TypesetTextView()
+    let inkView = TypesetTextView()
     let inkMask = CAShapeLayer()
     let underlineLayer = CAShapeLayer()
 
@@ -161,7 +162,8 @@ final class PageTextUIView: UIView {
         let page = TypesetPage(content, color: color, size: bounds.size)
         typeset = page
         textView.page = page
-        inkView.page = TypesetPage(content, color: ink, isInked: true, size: bounds.size)
+        // Set again by `updateMarks`, if a word is marked.
+        inkView.page = nil
 
         passagesLayer.fillColor = content.markColor.resolvedColor(with: traitCollection)
             .withAlphaComponent(Self.markOpacity).cgColor
@@ -188,9 +190,22 @@ final class PageTextUIView: UIView {
         }
         passagesLayer.path = Self.path(
             for: marks.passages.flatMap { typeset.bands(for: $0) }, outset: tintOutset, radius: { _ in 3 })
+        updateInk()
         updateTint(bands(marks.sentence ?? marks.highlight), animated: animated)
         updateWord(bands(marks.word), glides: motion, fades: animated)
         CATransaction.commit()
+    }
+
+    /// Sets the page in the highlight colour when the first word on it is marked, and lets it
+    /// go when reading stops, so a page that is only read by eye is drawn once.
+    private func updateInk() {
+        guard let content else { return }
+        if marks.word != nil, inkView.page == nil {
+            let ink = content.highlightColor.resolvedColor(with: traitCollection)
+            inkView.page = TypesetPage(content, color: ink, isInked: true, size: bounds.size)
+        } else if marks.word == nil, marks.sentence == nil {
+            inkView.page = nil
+        }
     }
 
     private var isJapanese: Bool { content?.style.isJapanese == true }
@@ -350,9 +365,17 @@ struct TypesetPage {
 }
 
 /// Draws a typeset page and nothing else.
-private final class TypesetTextView: UIView {
+final class TypesetTextView: UIView {
     var page: TypesetPage? {
-        didSet { setNeedsDisplay() }
+        didSet {
+            // A hidden view is not drawn, and keeps no bitmap once its layer is emptied.
+            isHidden = page == nil
+            if page == nil {
+                layer.contents = nil
+            } else {
+                setNeedsDisplay()
+            }
+        }
     }
 
     override init(frame: CGRect) {
@@ -360,6 +383,7 @@ private final class TypesetTextView: UIView {
         backgroundColor = .clear
         isOpaque = false
         contentMode = .redraw
+        isHidden = true
     }
 
     required init?(coder: NSCoder) {
