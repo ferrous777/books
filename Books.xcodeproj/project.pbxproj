@@ -659,8 +659,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/ferrous777/LanguageKit.git";
 			requirement = {
-				kind = revision;
-				revision = 4f7bca10bf4f1dd4aafe0e2bc95f83481f6eaf2c;
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.4.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
